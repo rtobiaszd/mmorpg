@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GeoTibia P2P Tactical MMORPG</title>
+  <link rel="stylesheet" href="mmorpg.css" />
+</head>
+<body>
+  <!-- 3D WebGL Canvas (100% separated from HUD) -->
+  <div id="canvas-root"></div>
+  <div id="floating-layer"></div>
+
+  <!-- Responsive HTML/CSS HUD -->
+  <div id="hud-root">
+    <!-- TOP BAR -->
+    <div class="top-bar">
+      <div class="hud-panel status-card">
+        <div class="status-header">
+          <span id="hud-op-name">Op-Local</span>
+          <span id="hud-active-weapon">M4 Tactical (7m)</span>
+          <span id="hud-shield-status" class="badge badge-shield">Escudo 30s</span>
+        </div>
+        <div class="bars-row">
+          <div class="meter">
+            <div id="hud-hp-fill" class="meter-fill hp" style="width:100%"></div>
+            <span id="hud-hp-text" class="meter-label">120/120</span>
+          </div>
+          <div class="meter">
+            <div id="hud-mp-fill" class="meter-fill mp" style="width:100%"></div>
+            <span id="hud-mp-text" class="meter-label">100/100</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-panel telemetry-card">
+        <div class="telemetry-badges">
+          <span id="hud-public-sqm" class="badge badge-gold">SQM (0, 0)</span>
+          <span id="hud-shard-badge" class="badge badge-cyan">Cell Q · R=64m</span>
+          <span id="hud-peer-count" class="badge">Nós: 1 (RTC 0)</span>
+        </div>
+        <div class="toolbar-row">
+          <button id="tab-geo" class="hud-btn">Geo</button>
+          <button id="tab-shard" class="hud-btn">Shards</button>
+          <button id="tab-bag" class="hud-btn">Loot</button>
+          <button id="btn-build-wall" class="hud-btn">+Muro</button>
+          <button id="btn-zoom-out" class="hud-btn" aria-label="Diminuir zoom">-</button>
+          <button id="btn-zoom-in" class="hud-btn" aria-label="Aumentar zoom">+</button>
+          <button id="btn-cam-reset" class="hud-btn" aria-label="Centralizar câmera">Cam</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- EXPANDABLE TACTICAL DRAWER -->
+    <div id="tactical-drawer" class="hud-panel">
+      <div class="drawer-header">
+        <span>Sistemas P2P · Geo · Consenso</span>
+        <button id="btn-close-drawer" class="hud-btn" style="min-height:34px;padding:4px 8px;">Fechar</button>
+      </div>
+
+      <div id="panel-geo" class="drawer-panel">
+        <div class="mini-row"><span>GPS/Simulador:</span><span id="geo-raw-coords">-</span></div>
+        <div class="mini-row"><span>Projeção SQM:</span><span id="geo-raw-sqm">-</span></div>
+        <div class="offset-inputs">
+          <label>Offset X <input id="input-offset-x" type="number" value="14" /></label>
+          <label>Y <input id="input-offset-y" type="number" value="-11" /></label>
+          <label><input id="input-offset-enabled" type="checkbox" checked /> Ocultar Base</label>
+          <button id="btn-apply-offset" class="hud-btn" style="min-height:34px">Aplicar</button>
+        </div>
+        <div class="toolbar-row">
+          <button id="btn-geo-gps" class="hud-btn" style="min-height:36px">GPS Real</button>
+          <button id="btn-geo-sim-n" class="hud-btn" style="min-height:36px">Simular +6m N</button>
+          <button id="btn-geo-sim-e" class="hud-btn" style="min-height:36px">Simular +6m L</button>
+        </div>
+      </div>
+
+      <div id="panel-shard" class="drawer-panel">
+        <div class="toolbar-row">
+          <button id="btn-spawn-peer" class="hud-btn" style="min-height:36px">+Nó Próximo</button>
+          <button id="btn-clear-peers" class="hud-btn" style="min-height:36px">Limpar Nós</button>
+          <button id="btn-toggle-shield" class="hud-btn" style="min-height:36px">Alternar Escudo Base</button>
+        </div>
+        <div id="shard-cell-list"></div>
+        <div id="consensus-log-list"></div>
+      </div>
+
+      <div id="panel-bag" class="drawer-panel">
+        <div class="toolbar-row">
+          <button id="btn-sim-death" class="hud-btn" style="min-height:36px;border-color:#f87171;">Simular Morte (Drop Loot)</button>
+        </div>
+        <div id="inventory-list"></div>
+        <div id="world-drops-list"></div>
+      </div>
+    </div>
+
+    <!-- BOTTOM CONTROLS: DIRECTIONAL D-PAD + EASY-CLICK SPELLS & WEAPONS -->
+    <div class="bottom-controls">
+      <!-- Directional Pad -->
+      <div class="hud-panel dpad-card" aria-label="Controles Direcionais">
+        <div></div>
+        <button id="dpad-up" class="dpad-btn" aria-label="Mover para cima">▲</button>
+        <div></div>
+        <button id="dpad-left" class="dpad-btn" aria-label="Mover para esquerda">◀</button>
+        <div class="dpad-center">SQM</div>
+        <button id="dpad-right" class="dpad-btn" aria-label="Mover para direita">▶</button>
+        <div></div>
+        <button id="dpad-down" class="dpad-btn" aria-label="Mover para baixo">▼</button>
+        <div></div>
+      </div>
+
+      <!-- Easy-Click Spells & Weapons -->
+      <div class="hud-panel action-cluster">
+        <div class="weapon-strip">
+          <button class="weapon-chip active" data-weapon="ASSAULT_RIFLE">M4</button>
+          <button class="weapon-chip" data-weapon="TACTICAL_SHOTGUN">SPAS</button>
+          <button class="weapon-chip" data-weapon="SNIPER_RIFLE">AWP</button>
+          <button class="weapon-chip" data-weapon="COMBAT_PISTOL">Glock</button>
+        </div>
+        <div class="spells-grid">
+          <button id="btn-fire" class="spell-btn spell-fire">
+            <span class="s-title">🔫 Atirar</span>
+            <span class="s-sub">Linha de Visão</span>
+          </button>
+          <button id="btn-spell-0" class="spell-btn spell-aoe">
+            <span class="s-title">💥 Exori Blast</span>
+            <span class="s-sub">25 MP · 3x3</span>
+          </button>
+          <button id="btn-spell-1" class="spell-btn spell-wave">
+            <span class="s-title">⚡ Vis Wave</span>
+            <span class="s-sub">30 MP · Cone</span>
+          </button>
+          <button id="btn-spell-2" class="spell-btn spell-heal">
+            <span class="s-title">💚 Nano Heal</span>
+            <span class="s-sub">20 MP · +50 HP</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 100% Offline Three.js + Compiled TypeScript Bundle -->
+  <script src="three.min.js"></script>
+  <script src="mmorpg.bundle.js"></script>
+</body>
+</html>
