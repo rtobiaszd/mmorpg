@@ -1,14 +1,14 @@
 import { GeoCoord, PrivacyOffsetConfig, SqmCoord } from '../types/core';
 
 /**
- * Converts real or simulated WGS84 (lat, lng) coordinates into a discrete 1-meter SQM grid
- * and applies a configurable privacy offset before syncing onto the P2P mesh so the player's
- * real physical home coordinates are never leaked.
+ * Converts real or simulated WGS84 (lat, lng) coordinates into a discrete SQM grid
+ * (configurable 1.5m or 2.0m per SQM) and applies a configurable privacy offset before
+ * syncing onto the P2P mesh so the player's real physical home coordinates are never leaked.
  */
 export class GeoPrivacySystem {
-  // Regional anchor (Sao Paulo / Paulista macro-region default, automatically re-centered if GPS differs far)
   private anchorLat = -23.561414;
   private anchorLng = -46.655881;
+  private sqmMeters = 1.5;
 
   private rawGeo: GeoCoord = {
     lat: -23.561414,
@@ -17,8 +17,8 @@ export class GeoPrivacySystem {
   };
 
   private offsetConfig: PrivacyOffsetConfig = {
-    offsetX: 14,
-    offsetY: -11,
+    offsetX: 12,
+    offsetY: -10,
     enabled: true
   };
 
@@ -26,15 +26,26 @@ export class GeoPrivacySystem {
     if (initialOffset) {
       this.offsetConfig = { ...this.offsetConfig, ...initialOffset };
     } else {
-      // Randomize non-zero default privacy offset between 10 and 24 SQMs
       const signX = Math.random() > 0.5 ? 1 : -1;
       const signY = Math.random() > 0.5 ? 1 : -1;
       this.offsetConfig = {
-        offsetX: signX * (10 + Math.floor(Math.random() * 14)),
-        offsetY: signY * (10 + Math.floor(Math.random() * 14)),
+        offsetX: signX * (8 + Math.floor(Math.random() * 10)),
+        offsetY: signY * (8 + Math.floor(Math.random() * 10)),
         enabled: true
       };
     }
+  }
+
+  public getAnchor(): { lat: number; lng: number } {
+    return { lat: this.anchorLat, lng: this.anchorLng };
+  }
+
+  public getSqmMeters(): number {
+    return this.sqmMeters;
+  }
+
+  public setSqmMeters(meters: number): void {
+    this.sqmMeters = meters >= 1.75 ? 2.0 : 1.5;
   }
 
   public async acquireInitialLocation(timeoutMs = 3500): Promise<GeoCoord> {
@@ -71,10 +82,9 @@ export class GeoPrivacySystem {
   }
 
   public setRawGeo(lat: number, lng: number, source: 'gps' | 'simulator' = 'simulator'): void {
-    // Re-anchor if user is > 2km away from current macro-region anchor so SQMs stay within [-96..96]
     const distLatM = Math.abs(lat - this.anchorLat) * 111320;
     const distLngM = Math.abs(lng - this.anchorLng) * 111320 * Math.cos((this.anchorLat * Math.PI) / 180);
-    if (distLatM > 2000 || distLngM > 2000) {
+    if (distLatM > 1500 || distLngM > 1500) {
       this.anchorLat = lat;
       this.anchorLng = lng;
     }
@@ -90,6 +100,15 @@ export class GeoPrivacySystem {
     return this.getRawGeo();
   }
 
+  public latLngToSqm(lat: number, lng: number): SqmCoord {
+    const metersPerDegLat = 111320;
+    const metersPerDegLng = 111320 * Math.cos((this.anchorLat * Math.PI) / 180);
+    return {
+      x: Math.round(((lng - this.anchorLng) * metersPerDegLng) / this.sqmMeters),
+      y: Math.round(((lat - this.anchorLat) * metersPerDegLat) / this.sqmMeters)
+    };
+  }
+
   public setOffsetConfig(next: Partial<PrivacyOffsetConfig>): void {
     this.offsetConfig = { ...this.offsetConfig, ...next };
   }
@@ -102,23 +121,14 @@ export class GeoPrivacySystem {
     return { ...this.rawGeo };
   }
 
-  /**
-   * Projects lat/lng onto discrete 1m x 1m SQMs clamped inside the macro-region [-56..56].
-   */
   public getRawSqm(): SqmCoord {
-    const metersPerDegLat = 111320;
-    const metersPerDegLng = 111320 * Math.cos((this.anchorLat * Math.PI) / 180);
-    const x = Math.round((this.rawGeo.lng - this.anchorLng) * metersPerDegLng);
-    const y = Math.round((this.rawGeo.lat - this.anchorLat) * metersPerDegLat);
+    const projected = this.latLngToSqm(this.rawGeo.lat, this.rawGeo.lng);
     return {
-      x: Math.max(-44, Math.min(44, x)),
-      y: Math.max(-44, Math.min(44, y))
+      x: Math.max(-44, Math.min(44, projected.x)),
+      y: Math.max(-44, Math.min(44, projected.y))
     };
   }
 
-  /**
-   * Public SQM broadcast to P2P peers: ALWAYS applies configurable privacy offset when enabled.
-   */
   public getPublicSqm(): SqmCoord {
     const raw = this.getRawSqm();
     if (!this.offsetConfig.enabled) return raw;

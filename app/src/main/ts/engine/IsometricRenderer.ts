@@ -1,9 +1,21 @@
 import type * as THREE_NS from 'three';
-import { CombatVisualEvent, TacticalGameWorld } from '../gameplay/TacticalGameWorld';
+import { OsmWorldData } from '../geo/OsmMapProvider';
 import { PathfindingAStar } from '../gameplay/PathfindingAStar';
-import { BaseStructure, LootDrop, OperatorEntity, QuadCellSnapshot } from '../types/core';
+import { CombatVisualEvent, TacticalGameWorld } from '../gameplay/TacticalGameWorld';
+import { BaseStructure, BiomeType, CreatureEntity, LootDrop, OperatorEntity, QuadCellSnapshot } from '../types/core';
+import { WarcraftModelsFactory } from './WarcraftModelsFactory';
 
-declare const THREE: typeof THREE_NS;
+declare const THREE: typeof THREE_NS & {
+  EffectComposer?: new (renderer: THREE_NS.WebGLRenderer, target?: THREE_NS.WebGLRenderTarget) => {
+    addPass: (pass: unknown) => void;
+    setSize: (w: number, h: number) => void;
+    render: () => void;
+  };
+  RenderPass?: new (scene: THREE_NS.Scene, camera: THREE_NS.Camera) => unknown;
+  UnrealBloomPass?: new (res: THREE_NS.Vector2, strength: number, radius: number, threshold: number) => {
+    setSize: (w: number, h: number) => void;
+  };
+};
 
 interface PooledParticle {
   active: boolean;
@@ -30,10 +42,10 @@ interface FloatingTag {
 }
 
 /**
- * Completely decoupled 3D Three.js Isometric Tactical Engine:
- * - Responsive orthographic frustum adapting seamlessly between Portrait (9:16) and Landscape (16:9).
- * - ACESFilmicToneMapping + Hemisphere + Tight-fit Shadow Directional + Cool Rim + FogExp2.
- * - Renders terrain, Quadtree shard boundaries, bases/shields, operators, LOS raycast line, loot drops, and pooled VFX.
+ * Warcraft III Stylized Isometric Three.js Engine:
+ * - Hand-painted biome terrain splatting + cobblestone OSM streets + fantasy RTS buildings.
+ * - Golden afternoon sunlight + cool violet-blue shadow fill + selective emissive UnrealBloom.
+ * - Classic Warcraft III selection rings, flickering torches, layered trees, and attack/walk animations.
  */
 export class IsometricRenderer {
   private readonly container: HTMLElement;
@@ -43,33 +55,41 @@ export class IsometricRenderer {
   private renderer!: THREE_NS.WebGLRenderer;
   private scene!: THREE_NS.Scene;
   private camera!: THREE_NS.OrthographicCamera;
+  private hemiLight!: THREE_NS.HemisphereLight;
   private dirLight!: THREE_NS.DirectionalLight;
+  private composer: { setSize: (w: number, h: number) => void; render: () => void } | null = null;
+  private bloomPass: { setSize: (w: number, h: number) => void } | null = null;
 
-  private zoomSpan = 9.5;
-  private readonly minReadableHalfSpan = 7.5; // >= 15 SQMs across narrowest viewport axis
+  private zoomSpan = 9.0;
+  private readonly minReadableHalfSpan = 7.2;
   private readonly isoDist = 30;
   private camTarget = new THREE.Vector3(0, 0, 0);
 
-  // Dynamic Scene Groups
+  private geoEnvironmentGroup = new THREE.Group();
   private dynamicOperatorsGroup = new THREE.Group();
+  private dynamicCreaturesGroup = new THREE.Group();
   private dynamicBasesGroup = new THREE.Group();
   private dynamicDropsGroup = new THREE.Group();
   private shardLinesGroup = new THREE.Group();
   private vfxGroup = new THREE.Group();
 
-  private playerDecal!: THREE_NS.Mesh;
+  private waterShaderMat: THREE_NS.ShaderMaterial | null = null;
+  private animatedSpinners: THREE_NS.Object3D[] = [];
+  private animatedFlames: THREE_NS.Object3D[] = [];
+  private animatedPulsers: THREE_NS.Object3D[] = [];
+  private animatedBobbers: Array<{ obj: THREE_NS.Object3D; baseY: number; phase: number }> = [];
+
+  private targetDecal!: THREE_NS.Mesh;
   private losLine!: THREE_NS.Line;
   private losLineGeo!: THREE_NS.BufferGeometry;
   private losLineMat!: THREE_NS.LineBasicMaterial;
 
-  // Pooled particles (Points)
   private readonly maxParticles = 240;
   private particlePool: PooledParticle[] = [];
   private pPositions = new Float32Array(240 * 3);
   private pColors = new Float32Array(240 * 3);
   private particleGeo!: THREE_NS.BufferGeometry;
 
-  // Pooled Ring VFX
   private ringPool: Array<{
     mesh: THREE_NS.Mesh;
     mat: THREE_NS.MeshBasicMaterial;
@@ -79,7 +99,6 @@ export class IsometricRenderer {
     maxRadius: number;
   }> = [];
 
-  // Pooled Tracers
   private tracerPool: Array<{
     line: THREE_NS.Line;
     mat: THREE_NS.LineBasicMaterial;
@@ -91,7 +110,6 @@ export class IsometricRenderer {
   private floatingTags: FloatingTag[] = [];
   private entityHudMap = new Map<string, HTMLDivElement>();
 
-  // Scratch vectors reused outside loop
   private readonly _projVec = new THREE.Vector3();
   private readonly _hitPoint = new THREE.Vector3();
   private readonly _rightVec = new THREE.Vector3(1, 0, -1).normalize();
@@ -100,6 +118,8 @@ export class IsometricRenderer {
 
   private rafId = 0;
   private lastFrameMs = performance.now();
+  private elapsedSec = 0;
+  private attackSwingTimer = 0;
   private needsWorldSync = true;
 
   constructor(container: HTMLElement, floatingLayer: HTMLElement, world: TacticalGameWorld) {
@@ -108,10 +128,14 @@ export class IsometricRenderer {
     this.world = world;
 
     this.initThree();
-    this.buildStaticTerrain();
+    this.initSelectiveBloom();
     this.initPooledVfx();
     this.initInput();
 
+    this.world.onMapRebuilt((data) => {
+      this.rebuildGeoEnvironment(data);
+      this.needsWorldSync = true;
+    });
     this.world.onSnapshot(() => {
       this.needsWorldSync = true;
     });
@@ -130,17 +154,14 @@ export class IsometricRenderer {
 
   private initThree(): void {
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b0f17);
-    this.scene.fog = new THREE.FogExp2(0x0b0f17, 0.0042);
+    this.scene.background = new THREE.Color(0x16241b);
+    this.scene.fog = new THREE.FogExp2(0x1c2833, 0.0042);
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance'
-    });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(Math.max(1, this.container.clientWidth), Math.max(1, this.container.clientHeight));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.18;
     const legacyRenderer = this.renderer as unknown as { outputEncoding?: number };
     const legacyThree = THREE as unknown as { sRGBEncoding?: number };
     if (typeof legacyThree.sRGBEncoding === 'number') {
@@ -154,11 +175,11 @@ export class IsometricRenderer {
 
     this.camera = new THREE.OrthographicCamera(-10, 10, 10, -10, -80, 200);
 
-    // Atmospheric Lighting: Hemisphere + Warm Shadow Directional + Cool Rim
-    const hemi = new THREE.HemisphereLight(0xb2ccf2, 0x362f28, 0.62);
-    this.scene.add(hemi);
+    // Warm Golden Afternoon Sun + Cool Blue-Violet Shadow Fill (Warcraft III Art Direction)
+    this.hemiLight = new THREE.HemisphereLight(0x9bc4ff, 0x3b2642, 0.78);
+    this.scene.add(this.hemiLight);
 
-    this.dirLight = new THREE.DirectionalLight(0xffead0, 1.15);
+    this.dirLight = new THREE.DirectionalLight(0xffcb78, 1.52);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
     this.dirLight.shadow.camera.near = 4;
@@ -173,41 +194,261 @@ export class IsometricRenderer {
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
-    const rim = new THREE.DirectionalLight(0x6ea8ff, 0.56);
-    rim.position.set(-26, 18, -24);
+    const rim = new THREE.DirectionalLight(0x74b9ff, 0.56);
+    rim.position.set(-26, 16, -24);
     this.scene.add(rim);
 
-    // Player projected ground ring
-    this.playerDecal = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.54, 24),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false })
-    );
-    this.playerDecal.rotation.x = -Math.PI / 2;
-    this.playerDecal.position.y = 0.04;
-    this.scene.add(this.playerDecal);
+    this.targetDecal = WarcraftModelsFactory.createSelectionRing(0xfacc15, 0.38, 0.5, false);
+    this.targetDecal.visible = false;
+    this.scene.add(this.targetDecal);
 
-    // Line-of-Sight laser preview
     this.losLineGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0.65, 0),
-      new THREE.Vector3(0, 0.65, 1)
+      new THREE.Vector3(0, 0.8, 0),
+      new THREE.Vector3(0, 0.8, 1)
     ]);
-    this.losLineMat = new THREE.LineBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.72 });
+    this.losLineMat = new THREE.LineBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.62 });
     this.losLine = new THREE.Line(this.losLineGeo, this.losLineMat);
     this.losLine.visible = false;
     this.scene.add(this.losLine);
 
+    this.scene.add(this.geoEnvironmentGroup);
     this.scene.add(this.shardLinesGroup);
     this.scene.add(this.dynamicBasesGroup);
     this.scene.add(this.dynamicDropsGroup);
+    this.scene.add(this.dynamicCreaturesGroup);
     this.scene.add(this.dynamicOperatorsGroup);
     this.scene.add(this.vfxGroup);
   }
 
-  /**
-   * Responsive Orthographic Camera:
-   * Dynamically adapts frustum between Portrait (9:16) and Landscape (16:9),
-   * always preserving at least `2 * minReadableHalfSpan` SQMs without distortion.
-   */
+  private initSelectiveBloom(): void {
+    try {
+      if (!THREE.EffectComposer || !THREE.RenderPass || !THREE.UnrealBloomPass) return;
+      const canHalfFloat = this.renderer.capabilities.isWebGL2
+        ? this.renderer.extensions.has('EXT_color_buffer_float')
+        : (this.renderer.extensions.has('OES_texture_half_float') &&
+           this.renderer.extensions.has('OES_texture_half_float_linear'));
+
+      const w = Math.max(1, this.container.clientWidth);
+      const h = Math.max(1, this.container.clientHeight);
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType
+      });
+      const composer = new THREE.EffectComposer(this.renderer, rt);
+      composer.addPass(new THREE.RenderPass(this.scene, this.camera));
+      const bloom = new THREE.UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.36, 0.90);
+      composer.addPass(bloom);
+      this.composer = composer;
+      this.bloomPass = bloom;
+    } catch {
+      this.composer = null;
+    }
+  }
+
+  private applyBiomeLighting(biome: BiomeType): void {
+    const configs: Record<BiomeType, { bg: number; sky: number; ground: number; sun: number; fog: number }> = {
+      COASTAL: { bg: 0x16324a, sky: 0xb7e4ff, ground: 0x4b3b52, sun: 0xffd584, fog: 0.0036 },
+      ATLANTIC_FOREST: { bg: 0x13281b, sky: 0xa6e8d4, ground: 0x2f2544, sun: 0xffcf78, fog: 0.0044 },
+      URBAN_DENSE: { bg: 0x17202b, sky: 0xa5c8ff, ground: 0x3b2842, sun: 0xffcb78, fog: 0.0038 },
+      RURAL_FIELD: { bg: 0x242616, sky: 0xffdda1, ground: 0x442e3c, sun: 0xffc46b, fog: 0.0036 }
+    };
+    const cfg = configs[biome];
+    this.scene.background = new THREE.Color(cfg.bg);
+    this.scene.fog = new THREE.FogExp2(cfg.bg, cfg.fog);
+    this.hemiLight.color.setHex(cfg.sky);
+    this.hemiLight.groundColor.setHex(cfg.ground);
+    this.dirLight.color.setHex(cfg.sun);
+  }
+
+  private rebuildGeoEnvironment(data: OsmWorldData): void {
+    this.clearGroup(this.geoEnvironmentGroup);
+    this.waterShaderMat = null;
+    this.animatedFlames = [];
+
+    const biome = data.profile.biome;
+    this.applyBiomeLighting(biome);
+
+    const extent = this.world.mapHalfExtent;
+    const size = extent * 2;
+    const segs = 72;
+
+    // 1. Hand-Painted Biome Splatting Terrain Mesh
+    const terrainGeo = new THREE.PlaneGeometry(size, size, segs, segs);
+    terrainGeo.rotateX(-Math.PI / 2);
+    const posAttr = terrainGeo.attributes.position as THREE_NS.BufferAttribute;
+    const colors = new Float32Array(posAttr.count * 3);
+    const splatCol = new THREE.Color();
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vz = posAttr.getZ(i);
+      posAttr.setY(i, this.world.getElevationAt(vx, vz));
+      const kind = this.world.getTileKindAt(Math.round(vx), Math.round(vz));
+      WarcraftModelsFactory.computeSplatColor(vx, vz, kind, biome, splatCol);
+      colors[i * 3] = splatCol.r;
+      colors[i * 3 + 1] = splatCol.g;
+      colors[i * 3 + 2] = splatCol.b;
+    }
+    terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    terrainGeo.computeVertexNormals();
+
+    const detailTex = WarcraftModelsFactory.createPainterlyDetailTexture(size);
+    const terrainMesh = new THREE.Mesh(
+      terrainGeo,
+      new THREE.MeshStandardMaterial({
+        map: detailTex,
+        vertexColors: true,
+        roughness: 0.85,
+        metalness: 0.04
+      })
+    );
+    terrainMesh.receiveShadow = true;
+    this.geoEnvironmentGroup.add(terrainMesh);
+
+    // 2. Hand-Painted Cobblestone OSM Roads + Warm Stone Curbs
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0xa8967a, roughness: 0.84 });
+    for (const r of data.roads) {
+      for (let i = 0; i < r.pointsSqm.length - 1; i++) {
+        const a = r.pointsSqm[i];
+        const b = r.pointsSqm[i + 1];
+        const dx = b.x - a.x;
+        const dz = b.y - a.y;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.2) continue;
+
+        const mx = (a.x + b.x) / 2;
+        const mz = (a.y + b.y) / 2;
+        const ang = Math.atan2(dx, dz);
+        const roadW = Math.max(1.6, r.widthSqm * 0.95);
+
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(roadW + 0.9, 0.09, len + 0.6), curbMat);
+        curb.position.set(mx, 0.045, mz);
+        curb.rotation.y = ang;
+        curb.receiveShadow = true;
+
+        const cobbleTex = WarcraftModelsFactory.createCobbleStreetTexture(roadW * 0.7, len * 0.5);
+        const cobble = new THREE.Mesh(
+          new THREE.BoxGeometry(roadW, 0.12, len + 0.4),
+          new THREE.MeshStandardMaterial({ map: cobbleTex, roughness: 0.82 })
+        );
+        cobble.position.set(mx, 0.06, mz);
+        cobble.rotation.y = ang;
+        cobble.receiveShadow = true;
+
+        this.geoEnvironmentGroup.add(curb, cobble);
+      }
+    }
+
+    // 3. Fantasy RTS Buildings from OSM footprints & levels
+    data.buildings.forEach((b, idx) => {
+      if (b.footprintSqm.length < 3) return;
+      const baseY = this.world.getElevationAt(b.centerSqm.x, b.centerSqm.y);
+      this.geoEnvironmentGroup.add(
+        WarcraftModelsFactory.buildOsmFantasyBuilding(b, idx, baseY, this.animatedFlames)
+      );
+    });
+
+    // 4. Animated Water Shader
+    const waterTiles: Array<{ x: number; y: number }> = [];
+    for (const [k, kind] of data.tileKinds.entries()) {
+      if (kind === 'water') {
+        const [wx, wy] = k.split(',').map(Number);
+        waterTiles.push({ x: wx, y: wy });
+      }
+    }
+    if (waterTiles.length > 0) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const wt of waterTiles) {
+        minX = Math.min(minX, wt.x);
+        maxX = Math.max(maxX, wt.x);
+        minY = Math.min(minY, wt.y);
+        maxY = Math.max(maxY, wt.y);
+      }
+      const ww = Math.max(2, maxX - minX + 1.5);
+      const wd = Math.max(2, maxY - minY + 1.5);
+      const waterGeo = new THREE.PlaneGeometry(ww, wd, 24, 24);
+      this.waterShaderMat = WarcraftModelsFactory.createAnimatedWaterMaterial(biome);
+      const waterMesh = new THREE.Mesh(waterGeo, this.waterShaderMat);
+      waterMesh.rotation.x = -Math.PI / 2;
+      waterMesh.position.set((minX + maxX) / 2, -0.14, (minY + maxY) / 2);
+      this.geoEnvironmentGroup.add(waterMesh);
+    }
+
+    // 5. Lush Voluminous Layered Warcraft Trees & Mossy Boulders via InstancedMesh
+    const treePositions: Array<{ x: number; y: number }> = [];
+    const rockPositions: Array<{ x: number; y: number }> = [];
+    for (const [k, kind] of data.tileKinds.entries()) {
+      if (kind !== 'green') continue;
+      const [gx, gy] = k.split(',').map(Number);
+      const h = Math.abs(gx * 73856093 ^ gy * 19349663) % 23;
+      if (h === 1 || h === 2) treePositions.push({ x: gx, y: gy });
+      else if (h === 5) rockPositions.push({ x: gx, y: gy });
+    }
+    if (treePositions.length > 0) {
+      const trunkGeo = new THREE.CylinderGeometry(0.14, 0.22, 1.0, 6);
+      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.9 });
+      const crownGeoLow = biome === 'COASTAL' ? new THREE.ConeGeometry(0.88, 0.44, 7) : new THREE.IcosahedronGeometry(0.68, 0);
+      const crownGeoTop = biome === 'COASTAL' ? new THREE.ConeGeometry(0.62, 0.34, 7) : new THREE.IcosahedronGeometry(0.5, 0);
+      const crownMatLow = new THREE.MeshStandardMaterial({
+        color: biome === 'COASTAL' ? 0x22c55e : biome === 'ATLANTIC_FOREST' ? 0x238c39 : 0x4ca638,
+        roughness: 0.78
+      });
+      const crownMatTop = new THREE.MeshStandardMaterial({
+        color: biome === 'COASTAL' ? 0x4ade80 : 0x5cc447,
+        roughness: 0.74
+      });
+
+      const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treePositions.length);
+      const crownsLow = new THREE.InstancedMesh(crownGeoLow, crownMatLow, treePositions.length);
+      const crownsTop = new THREE.InstancedMesh(crownGeoTop, crownMatTop, treePositions.length);
+      [trunks, crownsLow, crownsTop].forEach((m) => {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      });
+
+      const dummy = new THREE.Object3D();
+      treePositions.forEach((tp, i) => {
+        const ey = this.world.getElevationAt(tp.x, tp.y);
+        const sc = 0.88 + ((Math.abs(tp.x + tp.y * 3) % 5) * 0.11);
+        dummy.position.set(tp.x, ey + 0.5 * sc, tp.y);
+        dummy.rotation.y = (tp.x + tp.y) * 0.5;
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(tp.x, ey + (biome === 'COASTAL' ? 1.05 : 1.15) * sc, tp.y);
+        dummy.updateMatrix();
+        crownsLow.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(tp.x, ey + (biome === 'COASTAL' ? 1.28 : 1.65) * sc, tp.y);
+        dummy.updateMatrix();
+        crownsTop.setMatrixAt(i, dummy.matrix);
+      });
+      trunks.instanceMatrix.needsUpdate = true;
+      crownsLow.instanceMatrix.needsUpdate = true;
+      crownsTop.instanceMatrix.needsUpdate = true;
+      this.geoEnvironmentGroup.add(trunks, crownsLow, crownsTop);
+    }
+    if (rockPositions.length > 0) {
+      const rockGeo = new THREE.DodecahedronGeometry(0.36, 0);
+      const rockMat = new THREE.MeshStandardMaterial({ color: 0x6f7a68, roughness: 0.88 });
+      const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
+      rocks.castShadow = true;
+      const dummy = new THREE.Object3D();
+      rockPositions.forEach((rp, i) => {
+        const ey = this.world.getElevationAt(rp.x, rp.y);
+        dummy.position.set(rp.x, ey + 0.22, rp.y);
+        dummy.rotation.set(rp.x * 0.5, rp.y * 0.7, 0);
+        dummy.updateMatrix();
+        rocks.setMatrixAt(i, dummy.matrix);
+      });
+      rocks.instanceMatrix.needsUpdate = true;
+      this.geoEnvironmentGroup.add(rocks);
+    }
+  }
+
   public updateCameraFrustum(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
@@ -216,11 +457,9 @@ export class IsometricRenderer {
     let halfW: number;
     let halfH: number;
     if (aspect < 1) {
-      // Portrait (e.g., 9:16): guarantee horizontal span >= 2 * minReadableHalfSpan
       halfW = Math.max(this.minReadableHalfSpan, this.zoomSpan * 0.82);
       halfH = halfW / aspect;
     } else {
-      // Landscape (e.g., 16:9): guarantee vertical span >= 2 * minReadableHalfSpan
       halfH = Math.max(this.minReadableHalfSpan, this.zoomSpan);
       halfW = halfH * aspect;
     }
@@ -245,8 +484,8 @@ export class IsometricRenderer {
 
   public resetCameraToPlayer(): void {
     const p = this.world.buildSnapshot().localPlayer;
-    this.zoomSpan = 9.5;
-    this.camTarget.set(p.sqmX, 0, p.sqmY);
+    this.zoomSpan = 9.0;
+    this.camTarget.set(p.sqmX, this.world.getElevationAt(p.sqmX, p.sqmY), p.sqmY);
     this.updateCameraFrustum();
   }
 
@@ -254,62 +493,9 @@ export class IsometricRenderer {
     const texel = 32 / 1024;
     const sx = Math.round(px / texel) * texel;
     const sz = Math.round(pz / texel) * texel;
-    this.dirLight.position.set(sx + 20, 32, sz + 15);
+    this.dirLight.position.set(sx + 22, 26, sz + 14); // Lower warm golden afternoon angle
     this.dirLight.target.position.set(sx, 0, sz);
     this.dirLight.target.updateMatrixWorld();
-  }
-
-  private buildStaticTerrain(): void {
-    const extent = this.world.mapHalfExtent;
-    const size = extent * 2 + 1;
-
-    // Ground slab (desaturated dark tactical slate)
-    const groundGeo = new THREE.BoxGeometry(size, 0.2, size);
-    const groundMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2530,
-      roughness: 0.92,
-      metalness: 0.05
-    });
-    const ground = new THREE.Mesh(groundGeo, groundMat);
-    ground.position.set(0, -0.1, 0);
-    ground.receiveShadow = true;
-    this.scene.add(ground);
-
-    // Subtle SQM grid lines
-    const grid = new THREE.GridHelper(size, size, 0x334155, 0x242e3d);
-    grid.position.set(0, 0.01, 0);
-    this.scene.add(grid);
-
-    // Tactical concrete cover pillars via InstancedMesh with micro-variation
-    const obstacles = this.world.getObstacles();
-    if (obstacles.length > 0) {
-      const obsGeo = new THREE.BoxGeometry(0.95, 1.45, 0.95);
-      const obsMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.88,
-        metalness: 0.08
-      });
-      const inst = new THREE.InstancedMesh(obsGeo, obsMat, obstacles.length);
-      inst.castShadow = true;
-      inst.receiveShadow = true;
-
-      const dummy = new THREE.Object3D();
-      const col = new THREE.Color();
-      obstacles.forEach((o, i) => {
-        const h = 1.0 + (((Math.abs(o.x * 17 + o.y * 31)) % 5) - 2) * 0.06;
-        dummy.position.set(o.x, (1.45 * h) / 2, o.y);
-        dummy.scale.set(1, h, 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-
-        const shade = 0.22 + ((Math.abs(o.x * 13 + o.y * 7) % 10) * 0.01);
-        col.setRGB(shade * 0.92, shade * 0.98, shade * 1.08);
-        inst.setColorAt(i, col);
-      });
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-      this.scene.add(inst);
-    }
   }
 
   private initPooledVfx(): void {
@@ -325,10 +511,10 @@ export class IsometricRenderer {
     this.particleGeo.setAttribute('position', new THREE.BufferAttribute(this.pPositions, 3));
     this.particleGeo.setAttribute('color', new THREE.BufferAttribute(this.pColors, 3));
     const pMat = new THREE.PointsMaterial({
-      size: 0.34,
+      size: 0.36,
       vertexColors: true,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.96,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
@@ -336,7 +522,7 @@ export class IsometricRenderer {
     points.frustumCulled = false;
     this.vfxGroup.add(points);
 
-    const ringGeo = new THREE.RingGeometry(0.24, 0.48, 24);
+    const ringGeo = new THREE.RingGeometry(0.24, 0.48, 28);
     ringGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < 12; i++) {
       const mat = new THREE.MeshBasicMaterial({
@@ -355,8 +541,8 @@ export class IsometricRenderer {
 
     for (let i = 0; i < 10; i++) {
       const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0.7, 0),
-        new THREE.Vector3(0, 0.7, 1)
+        new THREE.Vector3(0, 0.8, 0),
+        new THREE.Vector3(0, 0.8, 1)
       ]);
       const mat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0 });
       const line = new THREE.Line(geo, mat);
@@ -381,36 +567,39 @@ export class IsometricRenderer {
       p.vx = Math.cos(ang) * spd;
       p.vz = Math.sin(ang) * spd;
       p.vy = 1.2 + Math.random() * 2.2;
-      p.r = c.r;
-      p.g = c.g;
-      p.b = c.b;
+      p.r = c.r * 1.4;
+      p.g = c.g * 1.4;
+      p.b = c.b * 1.4;
       p.age = 0;
-      p.duration = 0.38 + Math.random() * 0.22;
+      p.duration = 0.36 + Math.random() * 0.2;
       spawned += 1;
     }
   }
 
   private spawnRing(wx: number, wz: number, colorHex: number, maxRadius: number): void {
+    const wy = this.world.getElevationAt(wx, wz) + 0.12;
     const slot = this.ringPool.find((r) => !r.active) ?? this.ringPool[0];
     slot.active = true;
     slot.age = 0;
     slot.duration = 0.45;
     slot.maxRadius = maxRadius;
-    slot.mesh.position.set(wx, 0.12, wz);
+    slot.mesh.position.set(wx, wy, wz);
     slot.mesh.scale.set(0.4, 1, 0.4);
     slot.mat.color.setHex(colorHex);
-    slot.mat.opacity = 0.92;
+    slot.mat.opacity = 0.94;
     slot.mesh.visible = true;
   }
 
   private spawnTracer(fx: number, fz: number, tx: number, tz: number, colorHex: number): void {
+    const fy = this.world.getElevationAt(fx, fz) + 0.82;
+    const ty = this.world.getElevationAt(tx, tz) + 0.82;
     const slot = this.tracerPool.find((t) => !t.active) ?? this.tracerPool[0];
     slot.active = true;
     slot.age = 0;
-    slot.duration = 0.2;
+    slot.duration = 0.18;
     const pos = slot.line.geometry.attributes.position as THREE_NS.BufferAttribute;
-    pos.setXYZ(0, fx, 0.72, fz);
-    pos.setXYZ(1, tx, 0.72, tz);
+    pos.setXYZ(0, fx, fy, fz);
+    pos.setXYZ(1, tx, ty, tz);
     pos.needsUpdate = true;
     slot.mat.color.setHex(colorHex);
     slot.mat.opacity = 1.0;
@@ -423,42 +612,62 @@ export class IsometricRenderer {
     el.style.color = `#${colorHex.toString(16).padStart(6, '0')}`;
     el.textContent = text;
     this.floatingLayer.appendChild(el);
-    this.floatingTags.push({ el, wx, wy, wz, age: 0, duration: 1.0 });
+    this.floatingTags.push({ el, wx, wy, wz, age: 0, duration: 0.95 });
   }
 
   private handleCombatVisual(ev: CombatVisualEvent): void {
+    const ey = this.world.getElevationAt(ev.toX, ev.toY);
     if (ev.type === 'SHOT') {
+      this.attackSwingTimer = 0.25;
       this.spawnTracer(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.colorHex);
-      this.emitParticles(ev.toX, 0.65, ev.toY, 14, ev.colorHex);
+      this.emitParticles(ev.toX, ey + 0.72, ev.toY, 14, ev.colorHex);
     } else if (ev.type === 'AOE_RING') {
+      this.attackSwingTimer = 0.28;
       this.spawnRing(ev.toX, ev.toY, ev.colorHex, ev.radius ?? 2.0);
-      this.emitParticles(ev.toX, 0.4, ev.toY, 26, ev.colorHex);
+      this.emitParticles(ev.toX, ey + 0.45, ev.toY, 26, ev.colorHex);
     } else if (ev.type === 'CONE_WAVE') {
+      this.attackSwingTimer = 0.28;
       this.spawnTracer(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.colorHex);
       this.spawnRing(ev.toX, ev.toY, ev.colorHex, 2.2);
-      this.emitParticles(ev.toX, 0.55, ev.toY, 30, ev.colorHex);
+      this.emitParticles(ev.toX, ey + 0.55, ev.toY, 28, ev.colorHex);
     } else if (ev.type === 'BASE_BUILD' || ev.type === 'PLAYER_DEATH') {
       this.spawnRing(ev.toX, ev.toY, ev.colorHex, 2.2);
-      this.emitParticles(ev.toX, 0.5, ev.toY, 24, ev.colorHex);
+      this.emitParticles(ev.toX, ey + 0.5, ev.toY, 22, ev.colorHex);
     }
     if (ev.label) {
-      this.spawnFloatingTag(ev.toX, 1.35, ev.toY, ev.label, ev.colorHex);
+      this.spawnFloatingTag(ev.toX, ey + 1.55, ev.toY, ev.label, ev.colorHex);
     }
   }
 
+  private upsertEntityHud(id: string, label: string, hp: number, maxHp: number, color: string, cls: string): void {
+    let hudEl = this.entityHudMap.get(id);
+    if (!hudEl) {
+      hudEl = document.createElement('div');
+      hudEl.className = 'entity-hud';
+      this.floatingLayer.appendChild(hudEl);
+      this.entityHudMap.set(id, hudEl);
+    }
+    const pct = Math.max(0, Math.round((hp / maxHp) * 100));
+    hudEl.innerHTML = `<span class="entity-name ${cls}">${label}</span><div class="entity-hp"><div class="entity-hp-fill" style="width:${pct}%;background:${color}"></div></div>`;
+  }
+
   private syncWorldMeshes(): void {
+    this.animatedSpinners = [];
+    this.animatedPulsers = [];
+    this.animatedBobbers = [];
+
     this.clearGroup(this.shardLinesGroup);
     this.clearGroup(this.dynamicBasesGroup);
     this.clearGroup(this.dynamicDropsGroup);
+    this.clearGroup(this.dynamicCreaturesGroup);
     this.clearGroup(this.dynamicOperatorsGroup);
 
-    // 1. Quadtree Shrinking Radius Cell Boundaries
     const cells: QuadCellSnapshot[] = this.world.getCells();
     if (cells.length > 0) {
       const pts: number[] = [];
       for (const c of cells) {
         const { minX, minY, maxX, maxY } = c.bounds;
-        const y = 0.05;
+        const y = 0.08;
         pts.push(
           minX, y, minY, maxX, y, minY,
           maxX, y, minY, maxX, y, maxY,
@@ -468,125 +677,67 @@ export class IsometricRenderer {
       }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-      const mat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.48 });
-      this.shardLinesGroup.add(new THREE.LineSegments(geo, mat));
+      this.shardLinesGroup.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.24 })));
     }
 
-    // 2. Defensive Bases & Energy Shields
     const now = Date.now();
     const bases: BaseStructure[] = this.world.getBases();
     for (const b of bases) {
-      const isMine = b.ownerId === this.world.mesh.localNodeId;
-      if (b.kind === 'core') {
-        const core = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.45, 0.58, 1.25, 6),
-          new THREE.MeshStandardMaterial({
-            color: isMine ? 0x0ea5e9 : 0xf97316,
-            emissive: isMine ? 0x0284c7 : 0xc2410c,
-            emissiveIntensity: 0.45,
-            roughness: 0.35
-          })
-        );
-        core.position.set(b.sqmX, 0.62, b.sqmY);
-        core.castShadow = true;
-        this.dynamicBasesGroup.add(core);
-
-        if (b.shieldActive && now < b.shieldUntilMs) {
-          const dome = new THREE.Mesh(
-            new THREE.SphereGeometry(2.6, 18, 14, 0, Math.PI * 2, 0, Math.PI / 2),
-            new THREE.MeshBasicMaterial({
-              color: 0x38bdf8,
-              transparent: true,
-              opacity: 0.22,
-              wireframe: false,
-              side: THREE.DoubleSide,
-              depthWrite: false
-            })
-          );
-          dome.position.set(b.sqmX, 0.05, b.sqmY);
-          this.dynamicBasesGroup.add(dome);
-        }
-      } else {
-        const wall = new THREE.Mesh(
-          new THREE.BoxGeometry(0.92, 1.15, 0.92),
-          new THREE.MeshStandardMaterial({
-            color: isMine ? 0x475569 : 0x7c2d12,
-            roughness: 0.75
-          })
-        );
-        wall.position.set(b.sqmX, 0.57, b.sqmY);
-        wall.castShadow = true;
-        wall.receiveShadow = true;
-        this.dynamicBasesGroup.add(wall);
-      }
-    }
-
-    // 3. Physical Loot Drops on Ground
-    const drops: LootDrop[] = this.world.getDrops();
-    for (const d of drops) {
-      const crate = new THREE.Mesh(
-        new THREE.BoxGeometry(0.46, 0.34, 0.46),
-        new THREE.MeshStandardMaterial({
-          color: 0xfacc15,
-          emissive: 0xca8a04,
-          emissiveIntensity: 0.55,
-          roughness: 0.3
-        })
+      const ey = this.world.getElevationAt(b.sqmX, b.sqmY);
+      this.dynamicBasesGroup.add(
+        WarcraftModelsFactory.buildWarcraftKeepBase(
+          b,
+          b.ownerId === this.world.mesh.localNodeId,
+          now,
+          ey,
+          this.animatedSpinners,
+          this.animatedFlames
+        )
       );
-      crate.position.set(d.sqmX, 0.2, d.sqmY);
-      crate.castShadow = true;
-      this.dynamicDropsGroup.add(crate);
     }
 
-    // 4. Tactical Operators (Local + Remote / Virtual Peers)
+    const drops: LootDrop[] = this.world.getDrops();
+    drops.forEach((d, idx) => {
+      const ey = this.world.getElevationAt(d.sqmX, d.sqmY);
+      this.dynamicDropsGroup.add(
+        WarcraftModelsFactory.buildTreasureChestDrop(d, idx, ey, this.animatedSpinners, this.animatedBobbers)
+      );
+    });
+
     const activeIds = new Set<string>();
+    const creatures: CreatureEntity[] = this.world.fauna.getAliveCreatures();
+    for (const c of creatures) {
+      activeIds.add(c.id);
+      const ey = this.world.getElevationAt(c.sqmX, c.sqmY);
+      const grp = WarcraftModelsFactory.buildCreatureModel(c, this.animatedSpinners, this.animatedPulsers);
+      grp.position.set(c.sqmX, ey, c.sqmY);
+      grp.rotation.y = Math.atan2(c.facingX, c.facingY || 1);
+      grp.userData.creatureId = c.id;
+      this.dynamicCreaturesGroup.add(grp);
+      this.upsertEntityHud(c.id, c.name, c.hp, c.maxHp, '#fb923c', 'enemy');
+    }
+
     const ops: OperatorEntity[] = this.world.getAllOperators();
     for (const op of ops) {
       activeIds.add(op.id);
-      const grp = new THREE.Group();
-      const bodyCol = op.isLocal ? 0x38bdf8 : 0xef4444;
-      const body = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24, 0.3, 0.78, 8),
-        new THREE.MeshStandardMaterial({ color: bodyCol, roughness: 0.45, metalness: 0.2 })
-      );
-      body.position.y = 0.44;
-      body.castShadow = true;
-      grp.add(body);
-
-      const head = new THREE.Mesh(
-        new THREE.SphereGeometry(0.2, 10, 10),
-        new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.4 })
-      );
-      head.position.y = 0.96;
-      head.castShadow = true;
-      grp.add(head);
-
-      // Modern weapon barrel pointing along facing
-      const barrel = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, 0.1, 0.55),
-        new THREE.MeshStandardMaterial({ color: op.equippedWeapon.colorHex, emissive: op.equippedWeapon.colorHex, emissiveIntensity: 0.35 })
-      );
-      barrel.position.set(0.24, 0.62, 0.28);
-      grp.add(barrel);
-
-      grp.position.set(op.sqmX, 0, op.sqmY);
+      const ey = this.world.getElevationAt(op.sqmX, op.sqmY);
+      const grp = WarcraftModelsFactory.buildHeroOrOperatorModel(op, this.animatedSpinners, this.animatedPulsers);
+      grp.position.set(op.sqmX, ey, op.sqmY);
       grp.rotation.y = Math.atan2(op.facingX, op.facingY || 1);
       grp.userData.operatorId = op.id;
       this.dynamicOperatorsGroup.add(grp);
 
-      // Ensure floating label DOM exists
-      let hudEl = this.entityHudMap.get(op.id);
-      if (!hudEl) {
-        hudEl = document.createElement('div');
-        hudEl.className = 'entity-hud';
-        this.floatingLayer.appendChild(hudEl);
-        this.entityHudMap.set(op.id, hudEl);
-      }
-      const hpPct = Math.max(0, Math.round((op.hp / op.maxHp) * 100));
-      hudEl.innerHTML = `<span class="entity-name ${op.isLocal ? 'local' : 'enemy'}">${op.label}</span><div class="entity-hp"><div class="entity-hp-fill" style="width:${hpPct}%;background:${op.isLocal ? '#38bdf8' : '#ef4444'}"></div></div>`;
+      const isHostile = Boolean(op.isHostile) && !op.isLocal;
+      this.upsertEntityHud(
+        op.id,
+        op.label,
+        op.hp,
+        op.maxHp,
+        op.isLocal ? '#22c55e' : isHostile ? '#ef4444' : '#38bdf8',
+        op.isLocal ? 'local' : 'enemy'
+      );
     }
 
-    // Clean removed entity labels
     for (const [id, el] of this.entityHudMap.entries()) {
       if (!activeIds.has(id)) {
         el.remove();
@@ -594,24 +745,25 @@ export class IsometricRenderer {
       }
     }
 
-    // 5. Line-of-Sight aim preview line
     const tgt = this.world.getTargetSqm();
     const localOp = ops.find((o) => o.isLocal);
     if (tgt && localOp) {
-      const los = PathfindingAStar.traceLineOfSight(
-        { x: localOp.sqmX, y: localOp.sqmY },
-        tgt,
-        this.world.isOpaqueForLos
-      );
+      const los = PathfindingAStar.traceLineOfSight({ x: localOp.sqmX, y: localOp.sqmY }, tgt, this.world.isOpaqueForLos);
       const pos = this.losLineGeo.attributes.position as THREE_NS.BufferAttribute;
-      pos.setXYZ(0, localOp.sqmX, 0.65, localOp.sqmY);
+      const ly = this.world.getElevationAt(localOp.sqmX, localOp.sqmY) + 0.82;
       const end = los.clear ? tgt : (los.blockedAt ?? tgt);
-      pos.setXYZ(1, end.x, 0.65, end.y);
+      const ty = this.world.getElevationAt(end.x, end.y) + 0.82;
+      pos.setXYZ(0, localOp.sqmX, ly, localOp.sqmY);
+      pos.setXYZ(1, end.x, ty, end.y);
       pos.needsUpdate = true;
       this.losLineMat.color.setHex(los.clear ? 0x4ade80 : 0xef4444);
       this.losLine.visible = true;
+
+      this.targetDecal.position.set(tgt.x, this.world.getElevationAt(tgt.x, tgt.y) + 0.06, tgt.y);
+      this.targetDecal.visible = true;
     } else {
       this.losLine.visible = false;
+      this.targetDecal.visible = false;
     }
   }
 
@@ -642,7 +794,6 @@ export class IsometricRenderer {
     dom.addEventListener('pointermove', (e) => {
       if (!pointers.has(e.pointerId)) return;
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
       if (pointers.size === 1) {
         const dx = e.clientX - lastPan.x;
         const dy = e.clientY - lastPan.y;
@@ -658,9 +809,7 @@ export class IsometricRenderer {
         moved = true;
         const pts = Array.from(pointers.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        if (lastPinch > 10 && dist > 10) {
-          this.zoomBy(lastPinch / dist);
-        }
+        if (lastPinch > 10 && dist > 10) this.zoomBy(lastPinch / dist);
         lastPinch = dist;
       }
     });
@@ -693,6 +842,8 @@ export class IsometricRenderer {
     const h = Math.max(1, this.container.clientHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
+    this.composer?.setSize(w, h);
+    this.bloomPass?.setSize(w, h);
     this.updateCameraFrustum();
   };
 
@@ -700,6 +851,9 @@ export class IsometricRenderer {
     this.rafId = requestAnimationFrame(this.animate);
     const dt = Math.min(0.05, (now - this.lastFrameMs) / 1000);
     this.lastFrameMs = now;
+    this.elapsedSec += dt;
+
+    if (this.waterShaderMat) this.waterShaderMat.uniforms.uTime.value = this.elapsedSec;
 
     const { interpolatedPlayerPos } = this.world.tick(dt);
     if (this.needsWorldSync) {
@@ -707,25 +861,58 @@ export class IsometricRenderer {
       this.syncWorldMeshes();
     }
 
-    // Update local player interpolated position + camera follow + tight shadow
+    for (const s of this.animatedSpinners) s.rotation.y += dt * 1.8;
+    for (const b of this.animatedBobbers) b.obj.position.y = b.baseY + Math.sin(this.elapsedSec * 3.0 + b.phase) * 0.08;
+    for (let i = 0; i < this.animatedFlames.length; i++) {
+      const f = this.animatedFlames[i];
+      const fScale = 0.86 + Math.sin(this.elapsedSec * 13 + i * 1.7) * 0.22;
+      f.scale.set(1, fScale, 1);
+    }
+    const pulseScale = 1 + Math.sin(this.elapsedSec * 4.5) * 0.09;
+    for (const p of this.animatedPulsers) {
+      p.scale.set(pulseScale, pulseScale, 1);
+    }
+
+    const py = this.world.getElevationAt(interpolatedPlayerPos.x, interpolatedPlayerPos.y);
     const localMesh = this.dynamicOperatorsGroup.children.find(
       (c) => c.userData.operatorId === this.world.mesh.localNodeId
     );
     if (localMesh) {
-      localMesh.position.set(interpolatedPlayerPos.x, 0, interpolatedPlayerPos.y);
-      this.playerDecal.position.set(interpolatedPlayerPos.x, 0.04, interpolatedPlayerPos.y);
+      const movedDist = Math.hypot(interpolatedPlayerPos.x - localMesh.position.x, interpolatedPlayerPos.y - localMesh.position.z);
+      localMesh.position.set(interpolatedPlayerPos.x, py, interpolatedPlayerPos.y);
+      const legL = localMesh.userData.legL as THREE_NS.Object3D | undefined;
+      const legR = localMesh.userData.legR as THREE_NS.Object3D | undefined;
+      const weaponArm = localMesh.userData.weaponArm as THREE_NS.Object3D | undefined;
+      if (legL && legR) {
+        if (movedDist > 0.002) {
+          const swing = Math.sin(this.elapsedSec * 14) * 0.52;
+          legL.rotation.x = swing;
+          legR.rotation.x = -swing;
+        } else {
+          legL.rotation.x *= 0.82;
+          legR.rotation.x *= 0.82;
+        }
+      }
+      if (weaponArm) {
+        if (this.attackSwingTimer > 0) {
+          this.attackSwingTimer = Math.max(0, this.attackSwingTimer - dt);
+          weaponArm.rotation.x = -Math.sin((this.attackSwingTimer / 0.25) * Math.PI) * 0.85;
+        } else {
+          weaponArm.rotation.x *= 0.82;
+        }
+      }
+
       this.updateTightShadowCamera(interpolatedPlayerPos.x, interpolatedPlayerPos.y);
 
       const dx = interpolatedPlayerPos.x - this.camTarget.x;
       const dz = interpolatedPlayerPos.y - this.camTarget.z;
-      if (Math.hypot(dx, dz) > 0.05) {
-        this.camTarget.x += dx * Math.min(1, dt * 5.0);
-        this.camTarget.z += dz * Math.min(1, dt * 5.0);
+      if (Math.hypot(dx, dz) > 0.04) {
+        this.camTarget.x += dx * Math.min(1, dt * 5.4);
+        this.camTarget.z += dz * Math.min(1, dt * 5.4);
         this.updateCameraFrustum();
       }
     }
 
-    // Update pooled particles, rings, tracers
     let dirtyP = false;
     for (let i = 0; i < this.maxParticles; i++) {
       const p = this.particlePool[i];
@@ -765,7 +952,7 @@ export class IsometricRenderer {
       const p = r.age / r.duration;
       const sc = 0.4 + p * r.maxRadius;
       r.mesh.scale.set(sc, 1, sc);
-      r.mat.opacity = (1 - p) * 0.92;
+      r.mat.opacity = (1 - p) * 0.94;
     }
 
     for (const t of this.tracerPool) {
@@ -779,7 +966,6 @@ export class IsometricRenderer {
       t.mat.opacity = 1 - t.age / t.duration;
     }
 
-    // Project operator labels & floating tags
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     for (const op of this.world.getAllOperators()) {
@@ -787,7 +973,16 @@ export class IsometricRenderer {
       if (!el) continue;
       const wx = op.isLocal ? interpolatedPlayerPos.x : op.sqmX;
       const wz = op.isLocal ? interpolatedPlayerPos.y : op.sqmY;
-      this._projVec.set(wx, 1.35, wz).project(this.camera);
+      const wy = this.world.getElevationAt(wx, wz) + 1.7;
+      this._projVec.set(wx, wy, wz).project(this.camera);
+      el.style.left = `${(this._projVec.x * 0.5 + 0.5) * w}px`;
+      el.style.top = `${(-this._projVec.y * 0.5 + 0.5) * h}px`;
+    }
+    for (const c of this.world.fauna.getAliveCreatures()) {
+      const el = this.entityHudMap.get(c.id);
+      if (!el) continue;
+      const wy = this.world.getElevationAt(c.sqmX, c.sqmY) + 1.3;
+      this._projVec.set(c.sqmX, wy, c.sqmY).project(this.camera);
       el.style.left = `${(this._projVec.x * 0.5 + 0.5) * w}px`;
       el.style.top = `${(-this._projVec.y * 0.5 + 0.5) * h}px`;
     }
@@ -807,18 +1002,25 @@ export class IsometricRenderer {
       ft.el.style.opacity = String(1 - p);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   private clearGroup(g: THREE_NS.Group): void {
     while (g.children.length > 0) {
-      const c = g.children[0] as THREE_NS.Mesh;
-      g.remove(c);
-      if (c.geometry) c.geometry.dispose();
-      if (c.material) {
-        if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
-        else c.material.dispose();
-      }
+      const root = g.children[0];
+      g.remove(root);
+      root.traverse((obj) => {
+        const m = obj as THREE_NS.Mesh;
+        if (m.geometry) m.geometry.dispose();
+        if (m.material) {
+          if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+          else m.material.dispose();
+        }
+      });
     }
   }
 

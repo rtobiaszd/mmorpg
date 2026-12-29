@@ -1,6 +1,7 @@
 import {
   BaseStructure,
   ConsensusEventLog,
+  CreatureEntity,
   LootDrop,
   OperatorEntity,
   SignedItem,
@@ -10,7 +11,7 @@ import {
 
 export type MeshMessage =
   | { type: 'HELLO'; nodeId: string; operator: OperatorEntity }
-  | { type: 'STATE_SYNC'; nodeId: string; operator: OperatorEntity; bases: BaseStructure[]; drops: LootDrop[] }
+  | { type: 'STATE_SYNC'; nodeId: string; operator: OperatorEntity; bases: BaseStructure[]; drops: LootDrop[]; creatures?: CreatureEntity[] }
   | { type: 'CONSENSUS_REQ'; reqId: string; fromNodeId: string; cellId: string; kind: 'LOOT_PICKUP' | 'BASE_DAMAGE'; payload: Record<string, unknown> }
   | { type: 'CONSENSUS_ACK'; reqId: string; voterNodeId: string; approved: boolean };
 
@@ -25,6 +26,7 @@ export interface PeerStateBundle {
   operator: OperatorEntity;
   bases: BaseStructure[];
   drops: LootDrop[];
+  creatures: CreatureEntity[];
   isWebRtcConnected: boolean;
 }
 
@@ -184,19 +186,26 @@ export class P2PConsensusMesh {
         operator: msg.operator,
         bases: msg.type === 'STATE_SYNC' ? msg.bases : (existing?.bases ?? []),
         drops: msg.type === 'STATE_SYNC' ? msg.drops : (existing?.drops ?? []),
+        creatures: msg.type === 'STATE_SYNC' ? (msg.creatures ?? []) : (existing?.creatures ?? []),
         isWebRtcConnected: true
       });
       this.onRemoteUpdateCallback?.();
     }
   }
 
-  public broadcastState(operator: OperatorEntity, bases: BaseStructure[], drops: LootDrop[]): void {
+  public broadcastState(
+    operator: OperatorEntity,
+    bases: BaseStructure[],
+    drops: LootDrop[],
+    creatures: CreatureEntity[] = []
+  ): void {
     const msg: MeshMessage = {
       type: 'STATE_SYNC',
       nodeId: this.localNodeId,
       operator,
       bases,
-      drops
+      drops,
+      creatures
     };
     const serialized = JSON.stringify(msg);
     for (const ch of this.dataChannels.values()) {

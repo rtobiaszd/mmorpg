@@ -3,143 +3,291 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>GeoTibia P2P Tactical MMORPG</title>
+  <title>Azeroth Geo · Warcraft 3D Tactical</title>
   <link rel="stylesheet" href="mmorpg.css" />
 </head>
 <body>
-  <!-- 3D WebGL Canvas (100% separated from HUD) -->
+  <!-- 3D WebGL Canvas (100vw x 100vh Live World) -->
   <div id="canvas-root"></div>
   <div id="floating-layer"></div>
 
-  <!-- Responsive HTML/CSS HUD -->
-  <div id="hud-root">
-    <!-- TOP BAR -->
-    <div class="top-bar">
-      <div class="hud-panel status-card">
-        <div class="status-header">
-          <span id="hud-op-name">Op-Local</span>
-          <span id="hud-active-weapon">M4 Tactical (7m)</span>
-          <span id="hud-shield-status" class="badge badge-shield">Escudo 30s</span>
-        </div>
-        <div class="bars-row">
-          <div class="meter">
-            <div id="hud-hp-fill" class="meter-fill hp" style="width:100%"></div>
-            <span id="hud-hp-text" class="meter-label">120/120</span>
-          </div>
-          <div class="meter">
-            <div id="hud-mp-fill" class="meter-fill mp" style="width:100%"></div>
-            <span id="hud-mp-text" class="meter-label">100/100</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="hud-panel telemetry-card">
-        <div class="telemetry-badges">
-          <span id="hud-public-sqm" class="badge badge-gold">SQM (0, 0)</span>
-          <span id="hud-shard-badge" class="badge badge-cyan">Cell Q · R=64m</span>
-          <span id="hud-peer-count" class="badge">Nós: 1 (RTC 0)</span>
-        </div>
-        <div class="toolbar-row">
-          <button id="tab-geo" class="hud-btn">Geo</button>
-          <button id="tab-shard" class="hud-btn">Shards</button>
-          <button id="tab-bag" class="hud-btn">Loot</button>
-          <button id="btn-build-wall" class="hud-btn">+Muro</button>
-          <button id="btn-zoom-out" class="hud-btn" aria-label="Diminuir zoom">-</button>
-          <button id="btn-zoom-in" class="hud-btn" aria-label="Aumentar zoom">+</button>
-          <button id="btn-cam-reset" class="hud-btn" aria-label="Centralizar câmera">Cam</button>
-        </div>
+  <!-- 1. START SCREEN (Novo Jogo / Carregar Jogo) -->
+  <section id="screen-start" class="menu-overlay active">
+    <div class="wc-card start-card">
+      <div class="wc-crest">CRÔNICAS GEO-TÁTICAS · P2P</div>
+      <h1 class="wc-title">AZEROTH GEO</h1>
+      <p class="wc-subtitle">Mapa OpenStreetMap 3D em estilo fantasia RTS, biomas nativos e combate tático isométrico</p>
+      <div class="start-actions">
+        <button id="btn-start-new" class="wc-btn primary">Novo Jogo</button>
+        <button id="btn-start-load" class="wc-btn secondary" disabled>
+          <span>Carregar Jogo</span>
+          <small id="load-save-meta">Nenhum progresso salvo</small>
+        </button>
       </div>
     </div>
+  </section>
 
-    <!-- EXPANDABLE TACTICAL DRAWER -->
-    <div id="tactical-drawer" class="hud-panel">
-      <div class="drawer-header">
-        <span>Sistemas P2P · Geo · Consenso</span>
-        <button id="btn-close-drawer" class="hud-btn" style="min-height:34px;padding:4px 8px;">Fechar</button>
+  <!-- 2. CHARACTER SELECTION + MINI TUTORIAL SCREEN -->
+  <section id="screen-hero-select" class="menu-overlay">
+    <div class="wc-card hero-select-card">
+      <div class="hero-header">
+        <div>
+          <div class="wc-crest">ESCOLHA SEU HERÓI</div>
+          <h2 class="wc-section-title">Seleção de Personagem</h2>
+        </div>
+        <button id="btn-hero-back" class="tab-pill">Voltar</button>
+      </div>
+
+      <div class="hero-layout">
+        <div id="hero-cards-grid" class="hero-grid">
+          <button class="hero-card active" data-hero="PALADIN">
+            <span class="hero-tag" style="color:#facc15">Aliança</span>
+            <strong>Paladino da Guarda</strong>
+            <small>165 HP · 110 MP · Tanque/Cura</small>
+          </button>
+          <button class="hero-card" data-hero="WARDEN">
+            <span class="hero-tag" style="color:#34d399">Sentinelas</span>
+            <strong>Caçadora Lunar</strong>
+            <small>120 HP · +2 Alcance · Atiradora</small>
+          </button>
+          <button class="hero-card" data-hero="ARCHMAGE">
+            <span class="hero-tag" style="color:#38bdf8">Kirin Tor</span>
+            <strong>Arquimago de Dalaran</strong>
+            <small>105 HP · 180 MP · Área Arcana</small>
+          </button>
+          <button class="hero-card" data-hero="BLADEMASTER">
+            <span class="hero-tag" style="color:#f97316">Horda</span>
+            <strong>Mestre das Lâminas</strong>
+            <small>145 HP · +10 Dano · Explosivo</small>
+          </button>
+        </div>
+
+        <div class="tutorial-box">
+          <div class="tut-head">
+            <span id="tut-hero-faction" class="hero-tag">Aliança · Punho de Prata</span>
+            <h3 id="tut-hero-name">Paladino da Guarda</h3>
+            <p id="tut-hero-role" class="muted-label">Tanque / Curandeiro</p>
+          </div>
+          <div class="tut-title">Mini Tutorial do Herói</div>
+          <ol id="tut-steps-list" class="tut-steps"></ol>
+          <div class="tut-controls-hint">
+            <span>Estrela Central: Mover 8 direções</span>
+            <span>Pontas: Ataque, Magias &amp; Loot</span>
+            <span>Toque no Mapa: Caminho A*</span>
+          </div>
+        </div>
+      </div>
+
+      <button id="btn-hero-confirm" class="wc-btn primary">Iniciar Batalha</button>
+    </div>
+  </section>
+
+  <!-- 3. MINIMALIST WARCRAFT III IN-GAME HUD (100vw x 100vh) -->
+  <div id="hud-root" class="hud-hidden">
+    <header class="top-bar">
+      <!-- Minimalist WC3 Hero Portrait + HP/MP + Auto Pill -->
+      <div class="wc-portrait-pill">
+        <div id="hud-hero-portrait" class="portrait-frame" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="36" height="36">
+            <circle cx="20" cy="20" r="18" fill="#1e293b" stroke="#eab308" stroke-width="2" />
+            <circle cx="20" cy="15" r="6.5" fill="#fde68a" />
+            <path d="M9 34c2-6.5 6.5-9.5 11-9.5s9 3 11 9.5" fill="#3b82f6" />
+          </svg>
+          <span class="live-dot"></span>
+        </div>
+
+        <div class="portrait-stats">
+          <div class="portrait-head">
+            <span id="hud-op-name" class="hero-name-lbl">Paladino</span>
+            <span id="hud-biome-badge" class="chip chip-biome">Urbano</span>
+            <span id="hud-shield-status" class="chip chip-shield">30s</span>
+          </div>
+          <div class="meters">
+            <div class="meter">
+              <div id="hud-hp-fill" class="meter-fill hp" style="width:100%"></div>
+              <span id="hud-hp-text" class="meter-text">165/165</span>
+            </div>
+            <div class="meter">
+              <div id="hud-mp-fill" class="meter-fill mp" style="width:100%"></div>
+              <span id="hud-mp-text" class="meter-text">110/110</span>
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-auto-toggle" class="auto-chip active" aria-label="Alternar modo automático">
+          <span class="auto-dot"></span>
+          <span>AUTO</span>
+        </button>
+      </div>
+
+      <!-- Single Discrete Gear/Radar Modal Trigger -->
+      <button id="btn-menu-toggle" class="gear-radar-btn" aria-label="Abrir opções de GPS, Shards e Mochila">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+    </header>
+
+    <!-- MODAL DRAWER FOR GPS / OSM / SHARDS / MOCHILA / CAMERA -->
+    <section id="tactical-drawer" class="wc-modal-drawer" role="dialog" aria-label="Painel Tático e GPS">
+      <div class="drawer-head">
+        <div class="drawer-tabs">
+          <button id="tab-bag" class="tab-pill active">Mochila</button>
+          <button id="tab-geo" class="tab-pill">GPS / OSM</button>
+          <button id="tab-shard" class="tab-pill">Shards P2P</button>
+        </div>
+        <div class="drawer-zoom">
+          <button id="btn-cam-reset" class="tab-pill" aria-label="Centralizar câmera">Cam</button>
+          <button id="btn-zoom-out" class="tab-pill" aria-label="Zoom out">-</button>
+          <button id="btn-zoom-in" class="tab-pill" aria-label="Zoom in">+</button>
+          <button id="btn-close-drawer" class="tab-pill" aria-label="Fechar">✕</button>
+        </div>
+      </div>
+
+      <div class="telemetry-strip">
+        <span id="hud-public-sqm">SQM (0, 0)</span>
+        <span id="hud-shard-badge">Cell Q · R=64m</span>
+        <span id="hud-peer-count">Nós: 1</span>
+      </div>
+
+      <div id="panel-bag" class="drawer-panel active">
+        <div class="panel-actions">
+          <button id="btn-sim-death" class="tab-pill danger">Simular Morte (Drop)</button>
+          <button id="btn-return-start" class="tab-pill">Tela Inicial</button>
+          <span id="hud-active-weapon" class="muted-label">Carabina Rúnica (7 SQM)</span>
+        </div>
+        <div id="inventory-list" class="scroll-list"></div>
+        <div id="world-drops-list" class="scroll-list"></div>
       </div>
 
       <div id="panel-geo" class="drawer-panel">
-        <div class="mini-row"><span>GPS/Simulador:</span><span id="geo-raw-coords">-</span></div>
-        <div class="mini-row"><span>Projeção SQM:</span><span id="geo-raw-sqm">-</span></div>
-        <div class="offset-inputs">
-          <label>Offset X <input id="input-offset-x" type="number" value="14" /></label>
-          <label>Y <input id="input-offset-y" type="number" value="-11" /></label>
-          <label><input id="input-offset-enabled" type="checkbox" checked /> Ocultar Base</label>
-          <button id="btn-apply-offset" class="hud-btn" style="min-height:34px">Aplicar</button>
+        <div class="kv-row"><span>GPS/Simulador</span><span id="geo-raw-coords">-</span></div>
+        <div class="kv-row"><span>OSM / Bioma</span><span id="geo-osm-stats">-</span></div>
+        <div class="panel-actions">
+          <button id="btn-geo-gps" class="tab-pill">GPS + OSM</button>
+          <button id="btn-scale-15" class="tab-pill active">SQM 1.5m</button>
+          <button id="btn-scale-20" class="tab-pill">SQM 2.0m</button>
         </div>
-        <div class="toolbar-row">
-          <button id="btn-geo-gps" class="hud-btn" style="min-height:36px">GPS Real</button>
-          <button id="btn-geo-sim-n" class="hud-btn" style="min-height:36px">Simular +6m N</button>
-          <button id="btn-geo-sim-e" class="hud-btn" style="min-height:36px">Simular +6m L</button>
+        <div class="panel-actions">
+          <button class="tab-pill" data-biome-preset="COASTAL">Praia</button>
+          <button class="tab-pill" data-biome-preset="ATLANTIC_FOREST">Mata</button>
+          <button class="tab-pill" data-biome-preset="URBAN_DENSE">Urbano</button>
+          <button class="tab-pill" data-biome-preset="RURAL_FIELD">Campo</button>
+        </div>
+        <div class="offset-row">
+          <label>Offset X <input id="input-offset-x" type="number" value="12" /></label>
+          <label>Y <input id="input-offset-y" type="number" value="-10" /></label>
+          <label><input id="input-offset-enabled" type="checkbox" checked /> Ocultar Base</label>
+          <button id="btn-apply-offset" class="tab-pill">Aplicar</button>
         </div>
       </div>
 
       <div id="panel-shard" class="drawer-panel">
-        <div class="toolbar-row">
-          <button id="btn-spawn-peer" class="hud-btn" style="min-height:36px">+Nó Próximo</button>
-          <button id="btn-clear-peers" class="hud-btn" style="min-height:36px">Limpar Nós</button>
-          <button id="btn-toggle-shield" class="hud-btn" style="min-height:36px">Alternar Escudo Base</button>
+        <div class="panel-actions">
+          <button id="btn-spawn-peer" class="tab-pill">+Malvado</button>
+          <button id="btn-clear-peers" class="tab-pill">Limpar</button>
+          <button id="btn-toggle-shield" class="tab-pill">Escudo Base</button>
         </div>
-        <div id="shard-cell-list"></div>
-        <div id="consensus-log-list"></div>
+        <div id="shard-cell-list" class="scroll-list"></div>
+        <div id="consensus-log-list" class="scroll-list"></div>
+      </div>
+    </section>
+
+    <!-- SINGLE RADIAL STAR CONTROL (Central 8-Way Joystick + 6 Radial Ability Tips) -->
+    <div id="star-pad" class="star-pad" aria-label="Controle Único em Estrela">
+      <div class="star-halo" aria-hidden="true"></div>
+
+      <!-- Central 8-Direction Joystick Core -->
+      <div id="star-core" class="star-core" role="slider" aria-label="Direcional de 8 direções">
+        <span class="dir-tick n"></span>
+        <span class="dir-tick ne"></span>
+        <span class="dir-tick e"></span>
+        <span class="dir-tick se"></span>
+        <span class="dir-tick s"></span>
+        <span class="dir-tick sw"></span>
+        <span class="dir-tick w"></span>
+        <span class="dir-tick nw"></span>
+        <div id="star-nub" class="star-nub">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 3v18M3 12h18M7 7l10 10M17 7 7 17" opacity="0.55"/>
+            <circle cx="12" cy="12" r="3.5" fill="currentColor"/>
+          </svg>
+        </div>
       </div>
 
-      <div id="panel-bag" class="drawer-panel">
-        <div class="toolbar-row">
-          <button id="btn-sim-death" class="hud-btn" style="min-height:36px;border-color:#f87171;">Simular Morte (Drop Loot)</button>
-        </div>
-        <div id="inventory-list"></div>
-        <div id="world-drops-list"></div>
-      </div>
-    </div>
+      <!-- Tip 1 (12h): Primary Attack -->
+      <button id="star-btn-attack" class="star-tip tip-12 fire" aria-label="Ataque Principal">
+        <svg class="cd-svg" viewBox="0 0 48 48" aria-hidden="true">
+          <circle class="cd-track" cx="24" cy="24" r="21" />
+          <circle id="cd-ring-attack" class="cd-ring" cx="24" cy="24" r="21" />
+        </svg>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="7" /><path d="M12 2v4m0 12v4M2 12h4m12 0h4" />
+        </svg>
+        <span class="tip-lbl">Atacar</span>
+      </button>
 
-    <!-- BOTTOM CONTROLS: DIRECTIONAL D-PAD + EASY-CLICK SPELLS & WEAPONS -->
-    <div class="bottom-controls">
-      <!-- Directional Pad -->
-      <div class="hud-panel dpad-card" aria-label="Controles Direcionais">
-        <div></div>
-        <button id="dpad-up" class="dpad-btn" aria-label="Mover para cima">▲</button>
-        <div></div>
-        <button id="dpad-left" class="dpad-btn" aria-label="Mover para esquerda">◀</button>
-        <div class="dpad-center">SQM</div>
-        <button id="dpad-right" class="dpad-btn" aria-label="Mover para direita">▶</button>
-        <div></div>
-        <button id="dpad-down" class="dpad-btn" aria-label="Mover para baixo">▼</button>
-        <div></div>
-      </div>
+      <!-- Tip 2 (2h): Spell 0 (Area) -->
+      <button id="star-btn-spell-0" class="star-tip tip-2 blast" aria-label="Habilidade Área">
+        <svg class="cd-svg" viewBox="0 0 48 48" aria-hidden="true">
+          <circle class="cd-track" cx="24" cy="24" r="21" />
+          <circle id="cd-ring-0" class="cd-ring" cx="24" cy="24" r="21" />
+        </svg>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 2l2.4 5.6L20 6l-2.8 5.2L22 14l-5.8 1.5L17 21l-5-3.4L7 21l.8-5.5L2 14l4.8-2.8L4 6l5.6 1.6z" />
+        </svg>
+        <span id="lbl-spell-0" class="tip-lbl">Área</span>
+        <span class="mp-badge">25</span>
+      </button>
 
-      <!-- Easy-Click Spells & Weapons -->
-      <div class="hud-panel action-cluster">
-        <div class="weapon-strip">
-          <button class="weapon-chip active" data-weapon="ASSAULT_RIFLE">M4</button>
-          <button class="weapon-chip" data-weapon="TACTICAL_SHOTGUN">SPAS</button>
-          <button class="weapon-chip" data-weapon="SNIPER_RIFLE">AWP</button>
-          <button class="weapon-chip" data-weapon="COMBAT_PISTOL">Glock</button>
-        </div>
-        <div class="spells-grid">
-          <button id="btn-fire" class="spell-btn spell-fire">
-            <span class="s-title">🔫 Atirar</span>
-            <span class="s-sub">Linha de Visão</span>
-          </button>
-          <button id="btn-spell-0" class="spell-btn spell-aoe">
-            <span class="s-title">💥 Exori Blast</span>
-            <span class="s-sub">25 MP · 3x3</span>
-          </button>
-          <button id="btn-spell-1" class="spell-btn spell-wave">
-            <span class="s-title">⚡ Vis Wave</span>
-            <span class="s-sub">30 MP · Cone</span>
-          </button>
-          <button id="btn-spell-2" class="spell-btn spell-heal">
-            <span class="s-title">💚 Nano Heal</span>
-            <span class="s-sub">20 MP · +50 HP</span>
-          </button>
-        </div>
-      </div>
+      <!-- Tip 3 (4h): Spell 1 (Wave) -->
+      <button id="star-btn-spell-1" class="star-tip tip-4 wave" aria-label="Habilidade Onda">
+        <svg class="cd-svg" viewBox="0 0 48 48" aria-hidden="true">
+          <circle class="cd-track" cx="24" cy="24" r="21" />
+          <circle id="cd-ring-1" class="cd-ring" cx="24" cy="24" r="21" />
+        </svg>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M13 2 4 14h7l-1 8 9-12h-7z" />
+        </svg>
+        <span id="lbl-spell-1" class="tip-lbl">Onda</span>
+        <span class="mp-badge">30</span>
+      </button>
+
+      <!-- Tip 4 (6h): Spell 2 (Heal) -->
+      <button id="star-btn-spell-2" class="star-tip tip-6 heal" aria-label="Habilidade Cura">
+        <svg class="cd-svg" viewBox="0 0 48 48" aria-hidden="true">
+          <circle class="cd-track" cx="24" cy="24" r="21" />
+          <circle id="cd-ring-2" class="cd-ring" cx="24" cy="24" r="21" />
+        </svg>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        <span id="lbl-spell-2" class="tip-lbl">Cura</span>
+        <span class="mp-badge">20</span>
+      </button>
+
+      <!-- Tip 5 (8h): Interact / Loot / Build Wall -->
+      <button id="star-btn-interact" class="star-tip tip-8 interact" aria-label="Coletar Loot ou Construir Muro">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3 4 7v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V7l-8-4z" />
+        </svg>
+        <span id="lbl-interact" class="tip-lbl">Muro</span>
+      </button>
+
+      <!-- Tip 6 (10h): Cycle Weapon -->
+      <button id="star-btn-weapon" class="star-tip tip-10 weapon" aria-label="Trocar Arma">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M14.5 17.5 3 6V3h3l11.5 11.5M13 19l6-6M16 16l4 4" />
+        </svg>
+        <span id="lbl-weapon" class="tip-lbl">Carabina</span>
+      </button>
     </div>
   </div>
 
-  <!-- 100% Offline Three.js + Compiled TypeScript Bundle -->
+  <!-- 100% Offline Three.js + Selective Bloom + Compiled TypeScript Bundle -->
   <script src="three.min.js"></script>
+  <script src="postprocessing.js"></script>
   <script src="mmorpg.bundle.js"></script>
 </body>
 </html>

@@ -1,18 +1,26 @@
 import { GeoPrivacySystem } from '../geo/GeoPrivacySystem';
+import { OsmMapProvider, OsmWorldData } from '../geo/OsmMapProvider';
 import { P2PConsensusMesh } from '../network/P2PConsensusMesh';
 import { DynamicQuadtreeShard, ShardNodeRef } from '../sharding/DynamicQuadtreeShard';
 import {
   BaseStructure,
+  BiomeType,
+  CreatureEntity,
+  HERO_CATALOG,
+  HeroClassId,
   HudSnapshot,
   LootDrop,
   OperatorEntity,
   QuadCellSnapshot,
+  SavedGameState,
   SignedItem,
   SqmCoord,
+  TileTerrainKind,
   WeaponKind,
   WEAPON_CATALOG
 } from '../types/core';
 import { PathfindingAStar } from './PathfindingAStar';
+import { RegionalFaunaSystem } from './RegionalFaunaSystem';
 
 export interface CombatVisualEvent {
   type: 'SHOT' | 'HIT' | 'LOOT_SPAWN' | 'BASE_BUILD' | 'PLAYER_DEATH' | 'AOE_RING' | 'CONE_WAVE';
@@ -25,20 +33,25 @@ export interface CombatVisualEvent {
   label?: string;
 }
 
+const SAVE_STORAGE_KEY = 'wc3_geotibia_save_v1';
+
 /**
  * Decoupled Tactical MMORPG World State:
- * Coordinates GeoPrivacy, Dynamic Quadtree Sharding, P2P WebRTC Consensus,
- * A* SQM movement, Defensive Base Shielding, Line-of-Sight modern combat,
- * and Inventory + Physical Loot Drop on Death.
+ * Coordinates GeoPrivacy, OpenStreetMap Overpass Map Extraction + Biome Elevation,
+ * Regional Fauna AI + Loot Tables, Dynamic Quadtree Sharding, P2P WebRTC Consensus,
+ * A* SQM movement, Hero Classes + Save/Load, and Auto-Combat / Auto-Loot / Auto-Heal.
  */
 export class TacticalGameWorld {
-  public readonly mapHalfExtent = 56;
+  public readonly mapHalfExtent = 52;
   public readonly geo: GeoPrivacySystem;
+  public readonly osm: OsmMapProvider;
+  public readonly fauna: RegionalFaunaSystem;
   public readonly shard: DynamicQuadtreeShard;
   public readonly mesh: P2PConsensusMesh;
 
-  private obstacles = new Set<string>();
+  private osmData!: OsmWorldData;
   private localPlayer: OperatorEntity;
+  private heroClass: HeroClassId = 'PALADIN';
   private virtualPeers = new Map<string, OperatorEntity>();
   private bases = new Map<string, BaseStructure>();
   private worldDrops = new Map<string, LootDrop>();
@@ -51,43 +64,66 @@ export class TacticalGameWorld {
   private moveTo: SqmCoord = { x: 0, y: 0 };
   private isMoving = false;
   private lastShotMs = 0;
+  private readonly spellCooldownMs: [number, number, number] = [2400, 3000, 2200];
+  private lastSpellMs: [number, number, number] = [0, 0, 0];
 
   private targetSqm: SqmCoord | null = null;
   private shieldDurationSec = 30;
   private vulnerabilityWindowSec = 20;
   private localBaseId: string | null = null;
 
+  private autoEnabled = true;
+  private gameActive = false; // Starts in Start/Hero menu diorama mode until player starts/loads
+  private lastAutoHealMs = 0;
+  private lastAutoLootMs = 0;
+  private enemyAiAccum = 0;
+  private faunaAiAccum = 0;
+  private saveAccum = 0;
+
   private onSnapshotListeners = new Set<(snap: HudSnapshot) => void>();
   private onCombatVisualListeners = new Set<(ev: CombatVisualEvent) => void>();
+  private onMapRebuiltListeners = new Set<(data: OsmWorldData) => void>();
 
   constructor() {
     this.geo = new GeoPrivacySystem();
+    this.osm = new OsmMapProvider();
+    this.fauna = new RegionalFaunaSystem();
     this.shard = new DynamicQuadtreeShard(64, 16, 3);
     this.mesh = new P2PConsensusMesh();
 
+    const spec = HERO_CATALOG[this.heroClass];
     const startSqm = this.geo.getPublicSqm();
     this.localPlayer = {
       id: this.mesh.localNodeId,
-      label: `Op-${this.mesh.localNodeId.slice(-4)}`,
+      label: spec.name,
       isLocal: true,
       isVirtualPeer: false,
+      heroClass: this.heroClass,
       sqmX: startSqm.x,
       sqmY: startSqm.y,
       facingX: 0,
       facingY: 1,
-      hp: 120,
-      maxHp: 120,
-      mp: 100,
-      maxMp: 100,
-      equippedWeapon: WEAPON_CATALOG.ASSAULT_RIFLE,
+      hp: spec.maxHp,
+      maxHp: spec.maxHp,
+      mp: spec.maxMp,
+      maxMp: spec.maxMp,
+      equippedWeapon: WEAPON_CATALOG[spec.defaultWeapon],
       cellId: 'Q',
       lastUpdated: Date.now()
     };
 
-    this.generateTacticalMapTerrain();
+    // Synchronous initial map build for instant zero-lag Start Screen 3D diorama
+    const anchor = this.geo.getAnchor();
+    this.osmData = (this.osm as unknown as {
+      buildRegionalProceduralFallback: (lat: number, lng: number) => OsmWorldData;
+    }).buildRegionalProceduralFallback(anchor.lat, anchor.lng);
+
+    this.applyMapLayoutToEntities(startSqm.x, startSqm.y);
     this.seedInitialInventory();
-    this.deployLocalBaseCore(startSqm.x, startSqm.y);
-    this.seedAmbientWorldDrops(startSqm.x, startSqm.y);
+    this.deployLocalBaseCore(this.localPlayer.sqmX, this.localPlayer.sqmY);
+    this.seedAmbientWorldDrops(this.localPlayer.sqmX, this.localPlayer.sqmY);
+    this.seedInitialHostiles(this.localPlayer.sqmX, this.localPlayer.sqmY);
+    this.spawnBiomeFauna();
     this.rebuildShards();
 
     this.mesh.onRemoteUpdate(() => {
@@ -97,10 +133,205 @@ export class TacticalGameWorld {
     });
   }
 
+  public getOsmData(): OsmWorldData {
+    return this.osmData;
+  }
+
+  public getTileKindAt = (x: number, y: number): TileTerrainKind => {
+    return this.osm.getTileKindAt(x, y);
+  };
+
+  public getElevationAt = (x: number, y: number): number => {
+    return this.osm.getElevationAt(x, y);
+  };
+
+  public onMapRebuilt(cb: (data: OsmWorldData) => void): () => void {
+    this.onMapRebuiltListeners.add(cb);
+    cb(this.osmData);
+    return () => this.onMapRebuiltListeners.delete(cb);
+  }
+
+  public setGameActive(active: boolean): void {
+    this.gameActive = active;
+    if (active) this.saveGameProgress();
+    this.emitSnapshot();
+  }
+
+  public getSavedGameSummary(): SavedGameState | null {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(SAVE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SavedGameState;
+      if (!parsed || !HERO_CATALOG[parsed.heroClass]) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  public saveGameProgress(): void {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const rawGeo = this.geo.getRawGeo();
+      const save: SavedGameState = {
+        heroClass: this.heroClass,
+        hp: this.localPlayer.hp,
+        mp: this.localPlayer.mp,
+        sqmX: this.localPlayer.sqmX,
+        sqmY: this.localPlayer.sqmY,
+        geoLat: rawGeo.lat,
+        geoLng: rawGeo.lng,
+        sqmMeters: this.geo.getSqmMeters(),
+        equippedWeapon: this.localPlayer.equippedWeapon.id,
+        inventory: this.inventory,
+        biomeLabel: this.osmData.profile.regionLabel,
+        savedAtMs: Date.now()
+      };
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(save));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  public startNewGame(selectedHero: HeroClassId): void {
+    this.heroClass = selectedHero;
+    const spec = HERO_CATALOG[selectedHero];
+    this.localPlayer.heroClass = selectedHero;
+    this.localPlayer.label = spec.name;
+    this.localPlayer.maxHp = spec.maxHp;
+    this.localPlayer.hp = spec.maxHp;
+    this.localPlayer.maxMp = spec.maxMp;
+    this.localPlayer.mp = spec.maxMp;
+    this.localPlayer.equippedWeapon = WEAPON_CATALOG[spec.defaultWeapon];
+
+    this.seedInitialInventory();
+    this.worldDrops.clear();
+    this.seedAmbientWorldDrops(this.localPlayer.sqmX, this.localPlayer.sqmY);
+    this.virtualPeers.clear();
+    this.seedInitialHostiles(this.localPlayer.sqmX, this.localPlayer.sqmY);
+    this.spawnBiomeFauna();
+    this.gameActive = true;
+    this.rebuildShards();
+    this.saveGameProgress();
+    this.emitSnapshot();
+  }
+
+  public loadSavedGame(): boolean {
+    const saved = this.getSavedGameSummary();
+    if (!saved) return false;
+
+    this.heroClass = saved.heroClass;
+    const spec = HERO_CATALOG[saved.heroClass];
+    this.geo.setSqmMeters(saved.sqmMeters || 1.5);
+    this.geo.setRawGeo(saved.geoLat, saved.geoLng, 'simulator');
+
+    this.localPlayer.heroClass = saved.heroClass;
+    this.localPlayer.label = spec.name;
+    this.localPlayer.maxHp = spec.maxHp;
+    this.localPlayer.maxMp = spec.maxMp;
+    this.localPlayer.hp = Math.max(20, Math.min(spec.maxHp, saved.hp));
+    this.localPlayer.mp = Math.max(0, Math.min(spec.maxMp, saved.mp));
+    this.localPlayer.equippedWeapon = WEAPON_CATALOG[saved.equippedWeapon] ?? WEAPON_CATALOG[spec.defaultWeapon];
+    this.inventory = Array.isArray(saved.inventory) && saved.inventory.length > 0 ? saved.inventory : [];
+    if (this.inventory.length === 0) this.seedInitialInventory();
+
+    this.gameActive = true;
+    void this.loadOsmRegionMap();
+    this.emitSnapshot();
+    return true;
+  }
+
   public async bootstrapGeoLocation(): Promise<void> {
     await this.geo.acquireInitialLocation(3000);
+    await this.loadOsmRegionMap();
+  }
+
+  public async selectRegionalPreset(biome: BiomeType): Promise<void> {
+    const coords: Record<BiomeType, [number, number]> = {
+      COASTAL: [-22.9711, -43.1825],          // Praia de Copacabana, RJ
+      ATLANTIC_FOREST: [-22.9519, -43.2856],  // Floresta da Tijuca, RJ
+      URBAN_DENSE: [-23.5614, -46.6558],      // Av. Paulista, SP
+      RURAL_FIELD: [-15.7942, -47.8825]       // Cerrado / Campo, DF
+    };
+    const [lat, lng] = coords[biome];
+    this.geo.setRawGeo(lat, lng, 'simulator');
+    await this.loadOsmRegionMap();
+  }
+
+  public async setSqmScale(meters: number): Promise<void> {
+    this.geo.setSqmMeters(meters);
+    await this.loadOsmRegionMap();
+  }
+
+  public async loadOsmRegionMap(): Promise<void> {
+    const anchor = this.geo.getAnchor();
+    const data = await this.osm.loadRegionMap(
+      anchor.lat,
+      anchor.lng,
+      this.geo.getSqmMeters(),
+      135,
+      (lat, lng) => this.geo.latLngToSqm(lat, lng)
+    );
+    this.osmData = data;
     const pub = this.geo.getPublicSqm();
-    this.relocatePlayerAndBase(pub.x, pub.y);
+    this.applyMapLayoutToEntities(pub.x, pub.y);
+    this.spawnBiomeFauna();
+    this.rebuildShards();
+    for (const cb of this.onMapRebuiltListeners) cb(data);
+    this.broadcastLocalState();
+    this.emitSnapshot();
+  }
+
+  private applyMapLayoutToEntities(targetX: number, targetY: number): void {
+    const spot = this.findNearestWalkable(targetX, targetY);
+    this.localPlayer.sqmX = spot.x;
+    this.localPlayer.sqmY = spot.y;
+    this.moveQueue = [];
+    this.isMoving = false;
+
+    if (this.localBaseId && this.bases.has(this.localBaseId)) {
+      const core = this.bases.get(this.localBaseId)!;
+      core.sqmX = spot.x;
+      core.sqmY = spot.y;
+    }
+  }
+
+  private findNearestWalkable(cx: number, cy: number): SqmCoord {
+    if (this.isWalkable(cx, cy)) return { x: cx, y: cy };
+    for (let r = 1; r <= 18; r++) {
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dy = -r; dy <= r; dy++) {
+          if (this.isWalkable(cx + dx, cy + dy)) return { x: cx + dx, y: cy + dy };
+        }
+      }
+    }
+    return { x: 0, y: 0 };
+  }
+
+  private spawnBiomeFauna(): void {
+    this.fauna.spawnForBiome(
+      this.osmData.profile.biome,
+      this.localPlayer.sqmX,
+      this.localPlayer.sqmY,
+      this.localPlayer.cellId,
+      this.getTileKindAt,
+      this.isWalkable
+    );
+  }
+
+  public toggleAutoMode(): void {
+    this.autoEnabled = !this.autoEnabled;
+    this.emitCombatVisual({
+      type: 'HIT',
+      fromX: this.localPlayer.sqmX,
+      fromY: this.localPlayer.sqmY,
+      toX: this.localPlayer.sqmX,
+      toY: this.localPlayer.sqmY,
+      colorHex: this.autoEnabled ? 0x38bdf8 : 0x94a3b8,
+      label: this.autoEnabled ? 'Auto ON' : 'Auto OFF'
+    });
+    this.emitSnapshot();
   }
 
   public onSnapshot(cb: (snap: HudSnapshot) => void): () => void {
@@ -114,43 +345,14 @@ export class TacticalGameWorld {
     return () => this.onCombatVisualListeners.delete(cb);
   }
 
-  private generateTacticalMapTerrain(): void {
-    this.obstacles.clear();
-    // Deterministic urban-tactical cover blocks across the macro-region
-    for (let x = -52; x <= 52; x++) {
-      for (let y = -52; y <= 52; y++) {
-        if (Math.abs(x) === 52 || Math.abs(y) === 52) {
-          this.obstacles.add(`${x},${y}`);
-          continue;
-        }
-        // Tactical concrete pillars / cover clusters every 9 SQMs
-        const gx = ((x % 9) + 9) % 9;
-        const gy = ((y % 9) + 9) % 9;
-        if ((gx === 3 && (gy === 3 || gy === 4)) || (gx === 6 && gy === 6)) {
-          const hash = Math.abs(x * 73856093 ^ y * 19349663) % 10;
-          if (hash < 6) {
-            this.obstacles.add(`${x},${y}`);
-          }
-        }
-      }
-    }
-  }
-
-  private ensureClearArea(cx: number, cy: number, radius: number): void {
-    for (let dx = -radius; dx <= radius; dx++) {
-      for (let dy = -radius; dy <= radius; dy++) {
-        this.obstacles.delete(`${cx + dx},${cy + dy}`);
-      }
-    }
-  }
-
   private seedInitialInventory(): void {
+    const spec = HERO_CATALOG[this.heroClass];
     this.inventory = [
-      this.mesh.mintSignedItem('wpn_m4', 'M4 Tactical', 'weapon', 'ASSAULT_RIFLE'),
-      this.mesh.mintSignedItem('wpn_spas', 'SPAS-12 Breacher', 'weapon', 'TACTICAL_SHOTGUN'),
-      this.mesh.mintSignedItem('wpn_awp', 'AWP Longshot', 'weapon', 'SNIPER_RIFLE'),
-      this.mesh.mintSignedItem('med_ifak', 'IFAK Medkit (+45 HP)', 'medkit'),
-      this.mesh.mintSignedItem('mat_alloy', 'Placa Balística', 'alloy')
+      this.mesh.mintSignedItem(`wpn_${spec.defaultWeapon.toLowerCase()}`, WEAPON_CATALOG[spec.defaultWeapon].name, 'weapon', spec.defaultWeapon),
+      this.mesh.mintSignedItem('wpn_spas', WEAPON_CATALOG.TACTICAL_SHOTGUN.name, 'weapon', 'TACTICAL_SHOTGUN'),
+      this.mesh.mintSignedItem('wpn_awp', WEAPON_CATALOG.SNIPER_RIFLE.name, 'weapon', 'SNIPER_RIFLE'),
+      this.mesh.mintSignedItem('med_ifak', 'Poção Vital (+45 HP)', 'medkit'),
+      this.mesh.mintSignedItem('mat_alloy', 'Liga Rúnica', 'alloy')
     ];
   }
 
@@ -158,18 +360,16 @@ export class TacticalGameWorld {
     const offsets: Array<[number, number, WeaponKind]> = [
       [3, -2, 'TACTICAL_SHOTGUN'],
       [-4, 3, 'SNIPER_RIFLE'],
-      [5, 4, 'COMBAT_PISTOL']
+      [4, 3, 'COMBAT_PISTOL']
     ];
     for (const [dx, dy, wKind] of offsets) {
-      const sx = cx + dx;
-      const sy = cy + dy;
-      this.obstacles.delete(`${sx},${sy}`);
+      const spot = this.findNearestWalkable(cx + dx, cy + dy);
       const spec = WEAPON_CATALOG[wKind];
       const item = this.mesh.mintSignedItem(`wpn_${wKind.toLowerCase()}`, spec.name, 'weapon', wKind);
       const drop: LootDrop = {
-        dropId: `drop-${sx}-${sy}-${Date.now()}`,
-        sqmX: sx,
-        sqmY: sy,
+        dropId: `drop-${spot.x}-${spot.y}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        sqmX: spot.x,
+        sqmY: spot.y,
         cellId: this.localPlayer.cellId,
         item,
         droppedAt: Date.now()
@@ -178,8 +378,38 @@ export class TacticalGameWorld {
     }
   }
 
+  private seedInitialHostiles(cx: number, cy: number): void {
+    const spawns: Array<[number, number, WeaponKind, HeroClassId]> = [
+      [5, -5, 'COMBAT_PISTOL', 'ARCHMAGE'],
+      [-6, 4, 'TACTICAL_SHOTGUN', 'BLADEMASTER']
+    ];
+    spawns.forEach(([dx, dy, wKind, hc], idx) => {
+      const spot = this.findNearestWalkable(cx + dx, cy + dy);
+      const peerId = `rogue-${idx + 1}`;
+      this.virtualPeers.set(peerId, {
+        id: peerId,
+        label: `Malvado #${idx + 1}`,
+        isLocal: false,
+        isVirtualPeer: true,
+        isHostile: true,
+        heroClass: hc,
+        sqmX: spot.x,
+        sqmY: spot.y,
+        facingX: -Math.sign(dx),
+        facingY: -Math.sign(dy),
+        hp: 115,
+        maxHp: 115,
+        mp: 100,
+        maxMp: 100,
+        equippedWeapon: WEAPON_CATALOG[wKind],
+        cellId: 'Q',
+        lastUpdated: Date.now()
+      });
+    });
+  }
+
   public deployLocalBaseCore(sqmX: number, sqmY: number): void {
-    this.ensureClearArea(sqmX, sqmY, 3);
+    const spot = this.findNearestWalkable(sqmX, sqmY);
     const id = `base-core-${this.mesh.localNodeId}`;
     this.localBaseId = id;
     const now = Date.now();
@@ -187,8 +417,8 @@ export class TacticalGameWorld {
       id,
       ownerId: this.mesh.localNodeId,
       kind: 'core',
-      sqmX,
-      sqmY,
+      sqmX: spot.x,
+      sqmY: spot.y,
       cellId: this.localPlayer.cellId,
       hp: 500,
       maxHp: 500,
@@ -225,26 +455,11 @@ export class TacticalGameWorld {
       toX: wallX,
       toY: wallY,
       colorHex: 0x38bdf8,
-      label: 'Muro Tático'
+      label: 'Torre/Muro'
     });
     this.broadcastLocalState();
     this.emitSnapshot();
     return true;
-  }
-
-  public setBaseShieldWindow(shieldSec: number, vulnSec: number): void {
-    this.shieldDurationSec = Math.max(5, shieldSec);
-    this.vulnerabilityWindowSec = Math.max(5, vulnSec);
-    const now = Date.now();
-    for (const b of this.bases.values()) {
-      if (b.ownerId === this.mesh.localNodeId) {
-        b.shieldActive = true;
-        b.shieldUntilMs = now + this.shieldDurationSec * 1000;
-        b.vulnerabilityWindowSec = this.vulnerabilityWindowSec;
-      }
-    }
-    this.broadcastLocalState();
-    this.emitSnapshot();
   }
 
   public toggleBaseVulnerabilityForTest(): void {
@@ -252,9 +467,7 @@ export class TacticalGameWorld {
     for (const b of this.bases.values()) {
       if (b.ownerId === this.mesh.localNodeId) {
         b.shieldActive = !b.shieldActive;
-        b.shieldUntilMs = b.shieldActive
-          ? now + this.shieldDurationSec * 1000
-          : now - 1000;
+        b.shieldUntilMs = b.shieldActive ? now + this.shieldDurationSec * 1000 : now - 1000;
       }
     }
     this.broadcastLocalState();
@@ -262,16 +475,7 @@ export class TacticalGameWorld {
   }
 
   public relocatePlayerAndBase(publicX: number, publicY: number): void {
-    this.ensureClearArea(publicX, publicY, 3);
-    this.localPlayer.sqmX = publicX;
-    this.localPlayer.sqmY = publicY;
-    this.moveQueue = [];
-    this.isMoving = false;
-    if (this.localBaseId && this.bases.has(this.localBaseId)) {
-      const core = this.bases.get(this.localBaseId)!;
-      core.sqmX = publicX;
-      core.sqmY = publicY;
-    }
+    this.applyMapLayoutToEntities(publicX, publicY);
     this.rebuildShards();
     this.broadcastLocalState();
     this.emitSnapshot();
@@ -290,8 +494,8 @@ export class TacticalGameWorld {
   }
 
   public isWalkable = (x: number, y: number): boolean => {
-    if (Math.abs(x) > this.mapHalfExtent || Math.abs(y) > this.mapHalfExtent) return false;
-    if (this.obstacles.has(`${x},${y}`)) return false;
+    if (Math.abs(x) >= this.mapHalfExtent || Math.abs(y) >= this.mapHalfExtent) return false;
+    if (this.osmData?.blockedTiles.has(`${x},${y}`)) return false;
     for (const b of this.bases.values()) {
       if (b.kind === 'wall' && b.hp > 0 && b.sqmX === x && b.sqmY === y) return false;
     }
@@ -299,25 +503,13 @@ export class TacticalGameWorld {
   };
 
   public isOpaqueForLos = (x: number, y: number): boolean => {
-    if (this.obstacles.has(`${x},${y}`)) return true;
+    if (this.osmData?.opaqueTiles.has(`${x},${y}`)) return true;
     for (const b of this.bases.values()) {
       if (b.kind === 'wall' && b.hp > 0 && b.sqmX === x && b.sqmY === y) return true;
     }
     return false;
   };
 
-  public getObstacles(): SqmCoord[] {
-    const out: SqmCoord[] = [];
-    for (const k of this.obstacles) {
-      const [x, y] = k.split(',').map(Number);
-      out.push({ x, y });
-    }
-    return out;
-  }
-
-  /**
-   * Instant 1-SQM directional step from on-screen D-Pad or WASD/Arrow keys.
-   */
   public stepDirection(dx: number, dy: number): void {
     const sx = Math.sign(dx);
     const sy = Math.sign(dy);
@@ -326,7 +518,6 @@ export class TacticalGameWorld {
     this.localPlayer.facingX = sx;
     this.localPlayer.facingY = sy;
 
-    // If currently mid-step, allow queuing one step cleanly without fighting A*
     if (this.isMoving) {
       this.moveQueue = [];
       return;
@@ -342,35 +533,38 @@ export class TacticalGameWorld {
     }
   }
 
-  /**
-   * Easy-click tactical spells:
-   * 0 = Granade / Exori AoE (3x3 explosive blast at target or 3 SQM ahead)
-   * 1 = Energy Wave / Vis Hur (4-SQM directional cone in facing direction)
-   * 2 = Nano Heal / Exura Gran (+50 HP self-heal)
-   */
   public castTacticalSpell(slot: 0 | 1 | 2): void {
+    const now = Date.now();
     const px = this.localPlayer.sqmX;
     const py = this.localPlayer.sqmY;
+    const heroSpec = HERO_CATALOG[this.heroClass];
+    const spellLabel = heroSpec.spellNames[slot];
+
+    if (now - this.lastSpellMs[slot] < this.spellCooldownMs[slot]) {
+      return;
+    }
 
     if (slot === 0) {
       const cost = 25;
       if (this.localPlayer.mp < cost) {
-        this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x60a5fa, label: 'Sem MP!' });
+        this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x60a5fa, label: 'Sem Mana!' });
         return;
       }
       this.localPlayer.mp -= cost;
+      this.lastSpellMs[0] = now;
       const tx = this.targetSqm ? this.targetSqm.x : px + (this.localPlayer.facingX || 0) * 3;
       const ty = this.targetSqm ? this.targetSqm.y : py + (this.localPlayer.facingY || 1) * 3;
-      this.emitCombatVisual({ type: 'SHOT', fromX: px, fromY: py, toX: tx, toY: ty, colorHex: 0xf97316 });
-      this.emitCombatVisual({ type: 'AOE_RING', fromX: tx, fromY: ty, toX: tx, toY: ty, colorHex: 0xf97316, radius: 1.8 });
-      this.applyAoeDamage(tx, ty, 1, 38, 'Exori Blast');
+      this.emitCombatVisual({ type: 'SHOT', fromX: px, fromY: py, toX: tx, toY: ty, colorHex: heroSpec.accentColorHex });
+      this.emitCombatVisual({ type: 'AOE_RING', fromX: tx, fromY: ty, toX: tx, toY: ty, colorHex: heroSpec.accentColorHex, radius: 1.9 });
+      this.applyAoeDamage(tx, ty, 1, 38 + heroSpec.bonusDamage, spellLabel);
     } else if (slot === 1) {
       const cost = 30;
       if (this.localPlayer.mp < cost) {
-        this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x60a5fa, label: 'Sem MP!' });
+        this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x60a5fa, label: 'Sem Mana!' });
         return;
       }
       this.localPlayer.mp -= cost;
+      this.lastSpellMs[1] = now;
       const fx = this.localPlayer.facingX || 0;
       const fy = this.localPlayer.facingY || 1;
       this.emitCombatVisual({
@@ -379,24 +573,46 @@ export class TacticalGameWorld {
         fromY: py,
         toX: px + fx * 4,
         toY: py + fy * 4,
-        colorHex: 0x38bdf8,
+        colorHex: heroSpec.accentColorHex,
         radius: 4
       });
-      this.applyConeDamage(px, py, fx, fy, 45);
+      this.applyConeDamage(px, py, fx, fy, 45 + heroSpec.bonusDamage);
     } else {
       const cost = 20;
       if (this.localPlayer.mp < cost) {
-        this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x60a5fa, label: 'Sem MP!' });
+        this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x60a5fa, label: 'Sem Mana!' });
         return;
       }
       this.localPlayer.mp -= cost;
+      this.lastSpellMs[2] = now;
       this.localPlayer.hp = Math.min(this.localPlayer.maxHp, this.localPlayer.hp + 50);
-      this.emitCombatVisual({ type: 'AOE_RING', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x4ade80, radius: 1.3 });
-      this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x4ade80, label: '+50 HP' });
+      this.emitCombatVisual({ type: 'AOE_RING', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x4ade80, radius: 1.4 });
+      this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0x4ade80, label: `${spellLabel} +50` });
     }
 
     this.broadcastLocalState();
     this.emitSnapshot();
+  }
+
+  private damageCreature(c: CreatureEntity, dmg: number, colorHex: number): void {
+    c.hp = Math.max(0, c.hp - dmg);
+    this.emitCombatVisual({ type: 'HIT', fromX: c.sqmX, fromY: c.sqmY, toX: c.sqmX, toY: c.sqmY, colorHex, label: `-${dmg}` });
+    if (c.hp <= 0) {
+      c.respawnAtMs = Date.now() + 14000;
+      const item = this.fauna.rollLootForCreature(c, (tid, name, cat, wk, origin) =>
+        this.mesh.mintSignedItem(tid, name, cat, wk, origin)
+      );
+      const drop: LootDrop = {
+        dropId: `fauna-drop-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        sqmX: c.sqmX,
+        sqmY: c.sqmY,
+        cellId: c.cellId,
+        item,
+        droppedAt: Date.now()
+      };
+      this.worldDrops.set(drop.dropId, drop);
+      this.mesh.recordLootDrop(c.cellId, 1);
+    }
   }
 
   private applyAoeDamage(cx: number, cy: number, radiusSqm: number, damage: number, tag: string): void {
@@ -408,8 +624,15 @@ export class TacticalGameWorld {
         if (vp.hp <= 0) {
           this.dropLootForOperator(vp);
           vp.hp = vp.maxHp;
-          vp.sqmX += 6;
+          const resp = this.findNearestWalkable(vp.sqmX + 7, vp.sqmY - 5);
+          vp.sqmX = resp.x;
+          vp.sqmY = resp.y;
         }
+      }
+    }
+    for (const c of this.fauna.getAliveCreatures()) {
+      if (Math.abs(c.sqmX - cx) <= radiusSqm && Math.abs(c.sqmY - cy) <= radiusSqm) {
+        this.damageCreature(c, damage, 0xf97316);
       }
     }
     for (const b of this.bases.values()) {
@@ -444,8 +667,15 @@ export class TacticalGameWorld {
         if (vp.hp <= 0) {
           this.dropLootForOperator(vp);
           vp.hp = vp.maxHp;
-          vp.sqmY += 6;
+          const resp = this.findNearestWalkable(vp.sqmX - 6, vp.sqmY + 6);
+          vp.sqmX = resp.x;
+          vp.sqmY = resp.y;
         }
+      }
+    }
+    for (const c of this.fauna.getAliveCreatures()) {
+      if (hitTiles.has(`${c.sqmX},${c.sqmY}`)) {
+        this.damageCreature(c, damage, 0x38bdf8);
       }
     }
   }
@@ -453,32 +683,33 @@ export class TacticalGameWorld {
   public handleSqmTap(tx: number, ty: number): void {
     this.targetSqm = { x: tx, y: ty };
 
-    // 1. Check if user tapped a nearby Loot Drop within 1.5 SQMs -> attempt consensus pickup
     for (const drop of this.worldDrops.values()) {
       if (drop.sqmX === tx && drop.sqmY === ty) {
-        const dist = Math.hypot(this.localPlayer.sqmX - tx, this.localPlayer.sqmY - ty);
-        if (dist <= 1.8) {
+        if (Math.hypot(this.localPlayer.sqmX - tx, this.localPlayer.sqmY - ty) <= 2.0) {
           this.tryPickupDrop(drop.dropId);
           return;
         }
       }
     }
 
-    // 2. Check if user tapped an enemy / virtual peer -> set aim and fire if in range & LOS clear
-    const enemy = this.findOperatorAt(tx, ty);
-    if (enemy && !enemy.isLocal) {
-      this.fireAtSqm(tx, ty);
+    const creature = this.fauna.findCreatureAt(tx, ty);
+    if (creature) {
+      this.fireAtSqm(creature.sqmX, creature.sqmY);
       return;
     }
 
-    // 3. Check if user tapped an enemy base structure -> attack base
+    const enemy = this.findOperatorAt(tx, ty);
+    if (enemy && !enemy.isLocal) {
+      this.fireAtSqm(enemy.sqmX, enemy.sqmY);
+      return;
+    }
+
     const enemyBase = this.findEnemyBaseAt(tx, ty);
     if (enemyBase) {
       this.fireAtSqm(tx, ty);
       return;
     }
 
-    // 4. Otherwise A* move to tapped walkable SQM
     if (this.isWalkable(tx, ty)) {
       const path = PathfindingAStar.findPath(
         { x: this.localPlayer.sqmX, y: this.localPlayer.sqmY },
@@ -518,6 +749,64 @@ export class TacticalGameWorld {
     this.emitSnapshot();
   }
 
+  public cycleWeapon(): WeaponKind {
+    const order: WeaponKind[] = ['ASSAULT_RIFLE', 'TACTICAL_SHOTGUN', 'SNIPER_RIFLE', 'COMBAT_PISTOL'];
+    const idx = order.indexOf(this.localPlayer.equippedWeapon.id);
+    const next = order[(idx + 1) % order.length];
+    this.selectWeapon(next);
+    this.emitCombatVisual({
+      type: 'HIT',
+      fromX: this.localPlayer.sqmX,
+      fromY: this.localPlayer.sqmY,
+      toX: this.localPlayer.sqmX,
+      toY: this.localPlayer.sqmY,
+      colorHex: WEAPON_CATALOG[next].colorHex,
+      label: WEAPON_CATALOG[next].name
+    });
+    return next;
+  }
+
+  public interactOrBuild(): void {
+    const px = this.localPlayer.sqmX;
+    const py = this.localPlayer.sqmY;
+    let nearest: LootDrop | null = null;
+    let bestDist = 2.6;
+    for (const drop of this.worldDrops.values()) {
+      const d = Math.hypot(drop.sqmX - px, drop.sqmY - py);
+      if (d <= bestDist) {
+        bestDist = d;
+        nearest = drop;
+      }
+    }
+    if (nearest) {
+      this.tryPickupDrop(nearest.dropId);
+    } else {
+      this.buildBaseWallNearPlayer();
+    }
+  }
+
+  public getCombatCooldowns(now = Date.now()): {
+    fireRatio: number;
+    spellRatios: [number, number, number];
+    nearbyDrop: boolean;
+  } {
+    const fireCd = Math.max(1, this.localPlayer.equippedWeapon.cooldownMs);
+    const fireRatio = Math.max(0, Math.min(1, 1 - (now - this.lastShotMs) / fireCd));
+    const spellRatios: [number, number, number] = [
+      Math.max(0, Math.min(1, 1 - (now - this.lastSpellMs[0]) / this.spellCooldownMs[0])),
+      Math.max(0, Math.min(1, 1 - (now - this.lastSpellMs[1]) / this.spellCooldownMs[1])),
+      Math.max(0, Math.min(1, 1 - (now - this.lastSpellMs[2]) / this.spellCooldownMs[2]))
+    ];
+    let nearbyDrop = false;
+    for (const drop of this.worldDrops.values()) {
+      if (Math.hypot(drop.sqmX - this.localPlayer.sqmX, drop.sqmY - this.localPlayer.sqmY) <= 2.6) {
+        nearbyDrop = true;
+        break;
+      }
+    }
+    return { fireRatio, spellRatios, nearbyDrop };
+  }
+
   public useMedkitOrEquipItem(uid: string): void {
     const idx = this.inventory.findIndex((it) => it.uid === uid);
     if (idx < 0) return;
@@ -553,20 +842,15 @@ export class TacticalGameWorld {
   public fireAtSqm(tx: number, ty: number): void {
     const now = Date.now();
     const wpn = this.localPlayer.equippedWeapon;
+    const heroSpec = HERO_CATALOG[this.heroClass];
+    const effectiveRange = wpn.rangeSqm + heroSpec.bonusRange;
+    const effectiveDmg = wpn.damage + heroSpec.bonusDamage;
     if (now - this.lastShotMs < wpn.cooldownMs) return;
 
     const from = { x: this.localPlayer.sqmX, y: this.localPlayer.sqmY };
     const dist = Math.hypot(tx - from.x, ty - from.y);
-    if (dist > wpn.rangeSqm + 0.5) {
-      this.emitCombatVisual({
-        type: 'HIT',
-        fromX: tx,
-        fromY: ty,
-        toX: tx,
-        toY: ty,
-        colorHex: 0xfbbf24,
-        label: 'Fora de Alcance'
-      });
+    if (dist > effectiveRange + 0.6) {
+      this.emitCombatVisual({ type: 'HIT', fromX: tx, fromY: ty, toX: tx, toY: ty, colorHex: 0xfbbf24, label: 'Fora de Alcance' });
       return;
     }
 
@@ -576,87 +860,50 @@ export class TacticalGameWorld {
     this.localPlayer.facingY = Math.sign(ty - from.y);
 
     const endSqm = los.clear ? { x: tx, y: ty } : (los.blockedAt ?? { x: tx, y: ty });
-    this.emitCombatVisual({
-      type: 'SHOT',
-      fromX: from.x,
-      fromY: from.y,
-      toX: endSqm.x,
-      toY: endSqm.y,
-      colorHex: wpn.colorHex
-    });
+    this.emitCombatVisual({ type: 'SHOT', fromX: from.x, fromY: from.y, toX: endSqm.x, toY: endSqm.y, colorHex: wpn.colorHex });
 
     if (!los.clear) {
-      this.emitCombatVisual({
-        type: 'HIT',
-        fromX: endSqm.x,
-        fromY: endSqm.y,
-        toX: endSqm.x,
-        toY: endSqm.y,
-        colorHex: 0x94a3b8,
-        label: 'LOS Bloqueada'
-      });
+      this.emitCombatVisual({ type: 'HIT', fromX: endSqm.x, fromY: endSqm.y, toX: endSqm.x, toY: endSqm.y, colorHex: 0x94a3b8, label: 'LOS Bloqueada' });
       this.emitSnapshot();
       return;
     }
 
-    // Check enemy operator hit
+    // Check Regional Fauna hit
+    const creature = this.fauna.findCreatureAt(tx, ty);
+    if (creature) {
+      this.damageCreature(creature, effectiveDmg, 0xfbbf24);
+      this.broadcastLocalState();
+      this.emitSnapshot();
+      return;
+    }
+
+    // Check Hostile / Peer Operator hit
     const enemy = this.findOperatorAt(tx, ty);
     if (enemy && !enemy.isLocal) {
-      enemy.hp = Math.max(0, enemy.hp - wpn.damage);
-      this.emitCombatVisual({
-        type: 'HIT',
-        fromX: tx,
-        fromY: ty,
-        toX: tx,
-        toY: ty,
-        colorHex: 0xef4444,
-        label: `-${wpn.damage}`
-      });
+      enemy.hp = Math.max(0, enemy.hp - effectiveDmg);
+      this.emitCombatVisual({ type: 'HIT', fromX: tx, fromY: ty, toX: tx, toY: ty, colorHex: 0xef4444, label: `-${effectiveDmg}` });
       if (enemy.hp <= 0) {
         this.dropLootForOperator(enemy);
         enemy.hp = enemy.maxHp;
-        enemy.sqmX += (Math.random() > 0.5 ? 6 : -6);
-        enemy.sqmY += (Math.random() > 0.5 ? 6 : -6);
+        const resp = this.findNearestWalkable(enemy.sqmX + 6, enemy.sqmY - 6);
+        enemy.sqmX = resp.x;
+        enemy.sqmY = resp.y;
       }
       this.emitSnapshot();
       return;
     }
 
-    // Check enemy base hit -> validate via Neighbor Consensus!
+    // Check Enemy Base hit -> Neighbor Consensus
     const enemyBase = this.findEnemyBaseAt(tx, ty);
     if (enemyBase) {
       const neighbors = this.getNeighborsInCell(enemyBase.cellId);
-      const res = this.mesh.validateBaseDamageWithConsensus(
-        enemyBase,
-        wpn.damage,
-        this.localPlayer,
-        neighbors,
-        now
-      );
+      const res = this.mesh.validateBaseDamageWithConsensus(enemyBase, effectiveDmg, this.localPlayer, neighbors, now);
       if (res.approved) {
-        enemyBase.hp = Math.max(0, enemyBase.hp - wpn.damage);
-        this.emitCombatVisual({
-          type: 'HIT',
-          fromX: tx,
-          fromY: ty,
-          toX: tx,
-          toY: ty,
-          colorHex: 0xf97316,
-          label: `Base -${wpn.damage}`
-        });
-        if (enemyBase.hp <= 0) {
-          this.bases.delete(enemyBase.id);
-        }
+        enemyBase.hp = Math.max(0, enemyBase.hp - effectiveDmg);
+        this.emitCombatVisual({ type: 'HIT', fromX: tx, fromY: ty, toX: tx, toY: ty, colorHex: 0xf97316, label: `Base -${effectiveDmg}` });
+        if (enemyBase.hp <= 0) this.bases.delete(enemyBase.id);
       } else {
-        this.emitCombatVisual({
-          type: 'HIT',
-          fromX: tx,
-          fromY: ty,
-          toX: tx,
-          toY: ty,
-          colorHex: 0x38bdf8,
-          label: res.reason
-        });
+        this.emitCombatVisual({ type: 'HIT', fromX: tx, fromY: ty, toX: tx, toY: ty, colorHex: 0x38bdf8, label: res.reason });
       }
       this.broadcastLocalState();
       this.emitSnapshot();
@@ -671,15 +918,8 @@ export class TacticalGameWorld {
     if (res.approved) {
       this.worldDrops.delete(dropId);
       this.inventory.push(drop.item);
-      this.emitCombatVisual({
-        type: 'HIT',
-        fromX: drop.sqmX,
-        fromY: drop.sqmY,
-        toX: drop.sqmX,
-        toY: drop.sqmY,
-        colorHex: 0x4ade80,
-        label: `+${drop.item.name}`
-      });
+      this.emitCombatVisual({ type: 'HIT', fromX: drop.sqmX, fromY: drop.sqmY, toX: drop.sqmX, toY: drop.sqmY, colorHex: 0x4ade80, label: `+${drop.item.name}` });
+      this.saveGameProgress();
       this.broadcastLocalState();
     }
     this.emitSnapshot();
@@ -691,18 +931,15 @@ export class TacticalGameWorld {
     const droppedItems = [...this.inventory];
     this.inventory = [];
 
-    const ringOffsets = [
-      [0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1]
-    ];
+    const ringOffsets = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1]];
     droppedItems.forEach((item, idx) => {
       const [dx, dy] = ringOffsets[idx % ringOffsets.length];
-      const sx = px + dx;
-      const sy = py + dy;
+      const spot = this.findNearestWalkable(px + dx, py + dy);
       this.mesh.releaseConsumedUid(item.uid);
       const drop: LootDrop = {
         dropId: `death-drop-${Date.now()}-${idx}`,
-        sqmX: sx,
-        sqmY: sy,
+        sqmX: spot.x,
+        sqmY: spot.y,
         cellId: this.localPlayer.cellId,
         item,
         droppedAt: Date.now()
@@ -711,37 +948,23 @@ export class TacticalGameWorld {
     });
 
     this.mesh.recordLootDrop(this.localPlayer.cellId, droppedItems.length);
-    this.emitCombatVisual({
-      type: 'PLAYER_DEATH',
-      fromX: px,
-      fromY: py,
-      toX: px,
-      toY: py,
-      colorHex: 0xef4444,
-      label: `Morte! ${droppedItems.length} itens no chão`
-    });
+    this.emitCombatVisual({ type: 'PLAYER_DEATH', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0xef4444, label: `Morte! ${droppedItems.length} itens` });
 
-    // Respawn player at base core with sidearm
     const core = this.localBaseId ? this.bases.get(this.localBaseId) : null;
     this.localPlayer.hp = this.localPlayer.maxHp;
-    this.localPlayer.equippedWeapon = WEAPON_CATALOG.COMBAT_PISTOL;
+    this.localPlayer.equippedWeapon = WEAPON_CATALOG[HERO_CATALOG[this.heroClass].defaultWeapon];
     if (core) {
       this.localPlayer.sqmX = core.sqmX;
       this.localPlayer.sqmY = core.sqmY;
     }
+    this.saveGameProgress();
     this.broadcastLocalState();
     this.emitSnapshot();
   }
 
   private dropLootForOperator(op: OperatorEntity): void {
     const spec = op.equippedWeapon;
-    const item = this.mesh.mintSignedItem(
-      `wpn_${spec.id.toLowerCase()}`,
-      spec.name,
-      'weapon',
-      spec.id,
-      op.id
-    );
+    const item = this.mesh.mintSignedItem(`wpn_${spec.id.toLowerCase()}`, spec.name, 'weapon', spec.id, op.id);
     const drop: LootDrop = {
       dropId: `peer-drop-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       sqmX: op.sqmX,
@@ -754,48 +977,46 @@ export class TacticalGameWorld {
     this.mesh.recordLootDrop(op.cellId, 1);
   }
 
-  /**
-   * Spawns a nearby virtual peer node (with its own base & weapon) to demonstrate
-   * Dynamic Quadtree Subdivision ("Shrinking Radius"), Authority Transfer, and Neighbor Consensus.
-   */
   public spawnNearbyVirtualPeer(): void {
     const idx = this.virtualPeers.size + 1;
     const angle = idx * 1.45;
     const dist = 5 + (idx % 3) * 3;
-    const px = Math.max(-44, Math.min(44, this.localPlayer.sqmX + Math.round(Math.cos(angle) * dist)));
-    const py = Math.max(-44, Math.min(44, this.localPlayer.sqmY + Math.round(Math.sin(angle) * dist)));
-    this.ensureClearArea(px, py, 2);
-
+    const spot = this.findNearestWalkable(
+      this.localPlayer.sqmX + Math.round(Math.cos(angle) * dist),
+      this.localPlayer.sqmY + Math.round(Math.sin(angle) * dist)
+    );
     const peerId = `peer-sim-${idx}`;
     const weapons: WeaponKind[] = ['TACTICAL_SHOTGUN', 'SNIPER_RIFLE', 'ASSAULT_RIFLE'];
-    const wpn = WEAPON_CATALOG[weapons[idx % weapons.length]];
+    const classes: HeroClassId[] = ['BLADEMASTER', 'WARDEN', 'PALADIN', 'ARCHMAGE'];
 
-    const peerOp: OperatorEntity = {
+    this.virtualPeers.set(peerId, {
       id: peerId,
-      label: `Rival #${idx}`,
+      label: `Malvado #${idx}`,
       isLocal: false,
       isVirtualPeer: true,
-      sqmX: px,
-      sqmY: py,
-      facingX: -Math.sign(px - this.localPlayer.sqmX),
-      facingY: -Math.sign(py - this.localPlayer.sqmY),
-      hp: 100,
-      maxHp: 100,
+      isHostile: true,
+      heroClass: classes[idx % classes.length],
+      sqmX: spot.x,
+      sqmY: spot.y,
+      facingX: -Math.sign(spot.x - this.localPlayer.sqmX),
+      facingY: -Math.sign(spot.y - this.localPlayer.sqmY),
+      hp: 115,
+      maxHp: 115,
       mp: 100,
       maxMp: 100,
-      equippedWeapon: wpn,
+      equippedWeapon: WEAPON_CATALOG[weapons[idx % weapons.length]],
       cellId: 'Q',
       lastUpdated: Date.now()
-    };
-    this.virtualPeers.set(peerId, peerOp);
+    });
 
+    const baseSpot = this.findNearestWalkable(spot.x + 2, spot.y);
     const baseId = `base-core-${peerId}`;
     this.bases.set(baseId, {
       id: baseId,
       ownerId: peerId,
       kind: 'core',
-      sqmX: px + 2,
-      sqmY: py,
+      sqmX: baseSpot.x,
+      sqmY: baseSpot.y,
       cellId: 'Q',
       hp: 320,
       maxHp: 320,
@@ -822,12 +1043,13 @@ export class TacticalGameWorld {
   private mergeRemoteState(): void {
     for (const bundle of this.mesh.getRemoteBundles()) {
       for (const b of bundle.bases) {
-        if (b.ownerId !== this.mesh.localNodeId) {
-          this.bases.set(b.id, b);
-        }
+        if (b.ownerId !== this.mesh.localNodeId) this.bases.set(b.id, b);
       }
       for (const d of bundle.drops) {
         this.worldDrops.set(d.dropId, d);
+      }
+      if (bundle.creatures && bundle.creatures.length > 0) {
+        this.fauna.mergeRemoteCreatures(bundle.creatures);
       }
     }
   }
@@ -861,6 +1083,10 @@ export class TacticalGameWorld {
       const dc = this.shard.getCellAt(d.sqmX, d.sqmY);
       if (dc) d.cellId = dc.cellId;
     }
+    for (const c of this.fauna.getAllCreatures()) {
+      const cc = this.shard.getCellAt(c.sqmX, c.sqmY);
+      if (cc) c.cellId = cc.cellId;
+    }
 
     for (const h of handoffs) {
       this.mesh.recordShardHandoff(h.cellId, h.fromNodeId, h.toNodeId);
@@ -892,9 +1118,7 @@ export class TacticalGameWorld {
 
   private findEnemyBaseAt(x: number, y: number): BaseStructure | null {
     for (const b of this.bases.values()) {
-      if (b.ownerId !== this.mesh.localNodeId && Math.abs(b.sqmX - x) <= 1 && Math.abs(b.sqmY - y) <= 1) {
-        return b;
-      }
+      if (b.ownerId !== this.mesh.localNodeId && Math.abs(b.sqmX - x) <= 1 && Math.abs(b.sqmY - y) <= 1) return b;
     }
     return null;
   }
@@ -902,25 +1126,33 @@ export class TacticalGameWorld {
   private broadcastLocalState(): void {
     const myBases = Array.from(this.bases.values()).filter((b) => b.ownerId === this.mesh.localNodeId);
     const myDrops = Array.from(this.worldDrops.values());
-    this.mesh.broadcastState(this.localPlayer, myBases, myDrops);
+    const myCreatures = this.fauna.getAllCreatures();
+    this.mesh.broadcastState(this.localPlayer, myBases, myDrops, myCreatures);
   }
 
   private mpRegenAccum = 0;
 
   public tick(dt: number): { interpolatedPlayerPos: { x: number; y: number } } {
-    const now = Date.now();
+    if (!this.gameActive) {
+      return { interpolatedPlayerPos: { x: this.localPlayer.sqmX, y: this.localPlayer.sqmY } };
+    }
 
-    // Passive MP regeneration (+5 MP / sec)
+    const now = Date.now();
     this.mpRegenAccum += dt;
     if (this.mpRegenAccum >= 1.0) {
       this.mpRegenAccum -= 1.0;
       if (this.localPlayer.mp < this.localPlayer.maxMp) {
-        this.localPlayer.mp = Math.min(this.localPlayer.maxMp, this.localPlayer.mp + 6);
+        this.localPlayer.mp = Math.min(this.localPlayer.maxMp, this.localPlayer.mp + 7);
         this.emitSnapshot();
       }
     }
 
-    // Update base shield timers (cycle shield -> vulnerability window)
+    this.saveAccum += dt;
+    if (this.saveAccum >= 5.0) {
+      this.saveAccum = 0;
+      this.saveGameProgress();
+    }
+
     let shieldChanged = false;
     for (const b of this.bases.values()) {
       if (b.ownerId === this.mesh.localNodeId && b.shieldActive && now >= b.shieldUntilMs) {
@@ -928,13 +1160,46 @@ export class TacticalGameWorld {
         shieldChanged = true;
       }
     }
-    if (shieldChanged) {
-      this.emitSnapshot();
+    if (shieldChanged) this.emitSnapshot();
+
+    // Hostile ("Malvado") patrol & retaliation
+    this.enemyAiAccum += dt;
+    if (this.enemyAiAccum >= 1.6) {
+      this.enemyAiAccum = 0;
+      this.stepHostileOperators();
     }
 
-    // Player step movement along A* path
+    // Regional Fauna patrol, agro & combat
+    this.faunaAiAccum += dt;
+    if (this.faunaAiAccum >= 1.1) {
+      this.faunaAiAccum = 0;
+      const changed = this.fauna.updateAi(
+        now,
+        this.localPlayer.sqmX,
+        this.localPlayer.sqmY,
+        this.isWalkable,
+        this.isOpaqueForLos,
+        (c) => {
+          this.localPlayer.hp = Math.max(0, this.localPlayer.hp - c.damage);
+          if (c.attackMode === 'ranged') {
+            this.emitCombatVisual({ type: 'SHOT', fromX: c.sqmX, fromY: c.sqmY, toX: this.localPlayer.sqmX, toY: this.localPlayer.sqmY, colorHex: c.accentHex });
+          }
+          this.emitCombatVisual({ type: 'HIT', fromX: this.localPlayer.sqmX, fromY: this.localPlayer.sqmY, toX: this.localPlayer.sqmX, toY: this.localPlayer.sqmY, colorHex: 0xf87171, label: `-${c.damage}` });
+          if (this.localPlayer.hp <= 0) this.simulateLocalDeathAndDropLoot();
+        }
+      );
+      if (changed) {
+        this.broadcastLocalState();
+        this.emitSnapshot();
+      }
+    }
+
+    if (this.autoEnabled) {
+      this.runAutomationSystems(now);
+    }
+
     if (this.isMoving) {
-      this.moveProgress += dt * 4.8;
+      this.moveProgress += dt * 5.2;
       if (this.moveProgress >= 1) {
         this.localPlayer.sqmX = this.moveTo.x;
         this.localPlayer.sqmY = this.moveTo.y;
@@ -950,9 +1215,113 @@ export class TacticalGameWorld {
       }
     }
 
-    return {
-      interpolatedPlayerPos: { x: this.localPlayer.sqmX, y: this.localPlayer.sqmY }
-    };
+    return { interpolatedPlayerPos: { x: this.localPlayer.sqmX, y: this.localPlayer.sqmY } };
+  }
+
+  private runAutomationSystems(now: number): void {
+    const px = this.localPlayer.sqmX;
+    const py = this.localPlayer.sqmY;
+
+    // 1. Auto-Loot
+    if (now - this.lastAutoLootMs >= 420) {
+      for (const drop of this.worldDrops.values()) {
+        if (Math.hypot(px - drop.sqmX, py - drop.sqmY) <= 1.95) {
+          this.lastAutoLootMs = now;
+          this.tryPickupDrop(drop.dropId);
+          break;
+        }
+      }
+    }
+
+    // 2. Auto-Heal
+    if (this.localPlayer.hp <= this.localPlayer.maxHp * 0.68 && now - this.lastAutoHealMs >= 1800) {
+      if (this.localPlayer.mp >= 20) {
+        this.lastAutoHealMs = now;
+        this.castTacticalSpell(2);
+      } else {
+        const medkit = this.inventory.find((it) => it.category === 'medkit');
+        if (medkit) {
+          this.lastAutoHealMs = now;
+          this.useMedkitOrEquipItem(medkit.uid);
+        }
+      }
+    }
+
+    // 3. Auto-Attack against nearest Hostile ("Malvado") or Agro Creature
+    const wpn = this.localPlayer.equippedWeapon;
+    const effectiveRange = wpn.rangeSqm + HERO_CATALOG[this.heroClass].bonusRange;
+    if (now - this.lastShotMs >= wpn.cooldownMs) {
+      let bestTarget: { x: number; y: number } | null = null;
+      let bestDist = Infinity;
+
+      for (const op of this.getAllOperators()) {
+        if (op.isLocal || op.hp <= 0 || !op.isHostile) continue;
+        const d = Math.hypot(op.sqmX - px, op.sqmY - py);
+        if (d <= effectiveRange + 0.5 && d < bestDist) {
+          if (PathfindingAStar.traceLineOfSight({ x: px, y: py }, { x: op.sqmX, y: op.sqmY }, this.isOpaqueForLos).clear) {
+            bestDist = d;
+            bestTarget = { x: op.sqmX, y: op.sqmY };
+          }
+        }
+      }
+
+      for (const c of this.fauna.getAliveCreatures()) {
+        const d = Math.hypot(c.sqmX - px, c.sqmY - py);
+        if (d <= effectiveRange + 0.5 && d < bestDist) {
+          if (PathfindingAStar.traceLineOfSight({ x: px, y: py }, { x: c.sqmX, y: c.sqmY }, this.isOpaqueForLos).clear) {
+            bestDist = d;
+            bestTarget = { x: c.sqmX, y: c.sqmY };
+          }
+        }
+      }
+
+      if (bestTarget) {
+        this.targetSqm = bestTarget;
+        this.fireAtSqm(bestTarget.x, bestTarget.y);
+      }
+    }
+  }
+
+  private stepHostileOperators(): void {
+    const px = this.localPlayer.sqmX;
+    const py = this.localPlayer.sqmY;
+    let changed = false;
+
+    for (const vp of this.virtualPeers.values()) {
+      if (!vp.isHostile || vp.hp <= 0) continue;
+      const dx = px - vp.sqmX;
+      const dy = py - vp.sqmY;
+      const dist = Math.hypot(dx, dy);
+
+      vp.facingX = Math.sign(dx);
+      vp.facingY = Math.sign(dy);
+
+      if (dist > 4.8 && dist < 16) {
+        const nx = vp.sqmX + Math.sign(dx);
+        const ny = vp.sqmY + Math.sign(dy);
+        if (this.isWalkable(nx, ny) && (nx !== px || ny !== py)) {
+          vp.sqmX = nx;
+          vp.sqmY = ny;
+          changed = true;
+        }
+      }
+
+      if (dist <= 6.2) {
+        if (PathfindingAStar.traceLineOfSight({ x: vp.sqmX, y: vp.sqmY }, { x: px, y: py }, this.isOpaqueForLos).clear) {
+          const dmg = 11;
+          this.localPlayer.hp = Math.max(0, this.localPlayer.hp - dmg);
+          this.emitCombatVisual({ type: 'SHOT', fromX: vp.sqmX, fromY: vp.sqmY, toX: px, toY: py, colorHex: 0xef4444 });
+          this.emitCombatVisual({ type: 'HIT', fromX: px, fromY: py, toX: px, toY: py, colorHex: 0xf87171, label: `-${dmg}` });
+          if (this.localPlayer.hp <= 0) this.simulateLocalDeathAndDropLoot();
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.rebuildShards();
+      this.emitSnapshot();
+    }
   }
 
   public getAllOperators(): OperatorEntity[] {
@@ -981,27 +1350,22 @@ export class TacticalGameWorld {
   public buildSnapshot(): HudSnapshot {
     const now = Date.now();
     const core = this.localBaseId ? this.bases.get(this.localBaseId) : null;
-    const shieldRemainingSec = core && core.shieldActive
-      ? Math.max(0, Math.ceil((core.shieldUntilMs - now) / 1000))
-      : 0;
-    const vulnerabilityRemainingSec = core && !core.shieldActive
-      ? Math.max(0, core.vulnerabilityWindowSec)
-      : 0;
-
+    const shieldRemainingSec = core && core.shieldActive ? Math.max(0, Math.ceil((core.shieldUntilMs - now) / 1000)) : 0;
+    const vulnerabilityRemainingSec = core && !core.shieldActive ? Math.max(0, core.vulnerabilityWindowSec) : 0;
     const losClear = this.targetSqm
-      ? PathfindingAStar.traceLineOfSight(
-          { x: this.localPlayer.sqmX, y: this.localPlayer.sqmY },
-          this.targetSqm,
-          this.isOpaqueForLos
-        ).clear
+      ? PathfindingAStar.traceLineOfSight({ x: this.localPlayer.sqmX, y: this.localPlayer.sqmY }, this.targetSqm, this.isOpaqueForLos).clear
       : true;
 
     return {
       localPlayer: { ...this.localPlayer },
+      heroSpec: HERO_CATALOG[this.heroClass],
       geoRaw: this.geo.getRawGeo(),
       geoOffset: this.geo.getOffsetConfig(),
       rawSqm: this.geo.getRawSqm(),
       publicSqm: this.geo.getPublicSqm(),
+      sqmMeters: this.geo.getSqmMeters(),
+      geoProfile: this.osmData.profile,
+      creatures: this.fauna.getAliveCreatures(),
       localCell: this.shard.getCellAt(this.localPlayer.sqmX, this.localPlayer.sqmY),
       allCells: this.cells,
       peerCount: this.virtualPeers.size + this.mesh.getRemoteBundles().length,
@@ -1013,21 +1377,18 @@ export class TacticalGameWorld {
       losClear,
       shieldRemainingSec,
       vulnerabilityRemainingSec,
+      autoEnabled: this.autoEnabled,
       consensusLogs: this.mesh.getLogs()
     };
   }
 
   public emitSnapshot(): void {
     const snap = this.buildSnapshot();
-    for (const cb of this.onSnapshotListeners) {
-      cb(snap);
-    }
+    for (const cb of this.onSnapshotListeners) cb(snap);
   }
 
   private emitCombatVisual(ev: CombatVisualEvent): void {
-    for (const cb of this.onCombatVisualListeners) {
-      cb(ev);
-    }
+    for (const cb of this.onCombatVisualListeners) cb(ev);
   }
 
   public dispose(): void {
