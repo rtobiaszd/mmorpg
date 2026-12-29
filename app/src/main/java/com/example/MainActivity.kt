@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        configureImmersiveLandscape()
+        configureImmersivePortrait()
 
         setContent {
             TibiaMap3DTheme {
@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun configureImmersiveLandscape() {
+    private fun configureImmersivePortrait() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -200,6 +200,11 @@ private fun TibiaViewerScreen(viewModel: TibiaViewerViewModel) {
             },
             onZoomOutClick = {
                 webView.evaluateJavascript("window.zoomCamera(1.20);", null)
+            },
+            onCycleGraphicsPresetClick = {
+                val next = hudState.graphicsPreset.next()
+                val quoted = JSONObject.quote(next.code)
+                webView.evaluateJavascript("window.setGraphicsPreset($quoted);", null)
             }
         )
     }

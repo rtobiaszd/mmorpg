@@ -13,4 +13,5 @@
     <string name="label_hp">HP</string>
     <string name="label_mp">MP</string>
     <string name="label_sqm_info">SQM</string>
+    <string name="cd_graphics_preset">Alternar qualidade gráfica</string>
 </resources>

@@ -18,6 +18,9 @@ class TibiaViewerViewModel : ViewModel() {
         runCatching {
             val json = JSONObject(rawJson)
             val voc = Vocation.fromCode(json.optString("vocation", _uiState.value.vocation.code))
+            val preset = com.example.model.GraphicsPreset.fromCode(
+                json.optString("graphicsPreset", _uiState.value.graphicsPreset.code)
+            )
             _uiState.update { current ->
                 current.copy(
                     vocation = voc,
@@ -34,7 +37,8 @@ class TibiaViewerViewModel : ViewModel() {
                     mapWidth = json.optInt("mapWidth", current.mapWidth),
                     mapHeight = json.optInt("mapHeight", current.mapHeight),
                     gridVisible = json.optBoolean("gridVisible", current.gridVisible),
-                    targetName = json.optString("targetName", "")
+                    targetName = json.optString("targetName", ""),
+                    graphicsPreset = preset
                 )
             }
         }

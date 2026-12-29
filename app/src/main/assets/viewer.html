@@ -84,8 +84,9 @@
   </div>
 </div>
 
-<!-- Three.js 100% offline bundle -->
+<!-- 100% Offline Three.js & Post-Processing Bundles -->
 <script src="three.min.js"></script>
+<script src="postprocessing.js"></script>
 <script>
 (function () {
   if (typeof THREE === 'undefined') {
@@ -101,6 +102,7 @@
       maxHp: 1500,
       maxMp: 400,
       range: 1,
+      decalColor: '#e2e8f0',
       spells: [
         { name: 'Exori', mp: 115, minDmg: 140, maxDmg: 230, type: 'exori' },
         { name: 'Exori Gran', mp: 340, minDmg: 260, maxDmg: 420, type: 'exori_gran' },
@@ -113,6 +115,7 @@
       maxHp: 1000,
       maxMp: 900,
       range: 5,
+      decalColor: '#4ade80',
       spells: [
         { name: 'Diamond Arrow', mp: 60, minDmg: 165, maxDmg: 265, type: 'diamond_arrow' },
         { name: 'Exevo Mas San', mp: 160, minDmg: 220, maxDmg: 350, type: 'mas_san' },
@@ -125,6 +128,7 @@
       maxHp: 650,
       maxMp: 2200,
       range: 5,
+      decalColor: '#fb923c',
       spells: [
         { name: 'GFB', mp: 120, minDmg: 185, maxDmg: 295, type: 'gfb' },
         { name: 'Exevo Vis Hur', mp: 170, minDmg: 260, maxDmg: 390, type: 'vis_hur' },
@@ -137,6 +141,7 @@
       maxHp: 650,
       maxMp: 2200,
       range: 5,
+      decalColor: '#2dd4bf',
       spells: [
         { name: 'Avalanche', mp: 120, minDmg: 180, maxDmg: 290, type: 'avalanche' },
         { name: 'Exevo Tera Hur', mp: 170, minDmg: 250, maxDmg: 380, type: 'tera_hur' },
@@ -145,15 +150,45 @@
     }
   };
 
+  const GRAPHICS_PRESETS = {
+    LOW: {
+      code: 'LOW',
+      label: 'Baixo',
+      shadows: false,
+      shadowSize: 512,
+      postProcess: false,
+      particleScale: 0.35,
+      maxDpr: 1.25
+    },
+    MEDIUM: {
+      code: 'MEDIUM',
+      label: 'Médio',
+      shadows: true,
+      shadowSize: 1024,
+      postProcess: true,
+      particleScale: 0.70,
+      maxDpr: 1.5
+    },
+    HIGH: {
+      code: 'HIGH',
+      label: 'Alto',
+      shadows: true,
+      shadowSize: 2048,
+      postProcess: true,
+      particleScale: 1.0,
+      maxDpr: 2.0
+    }
+  };
+
   const CREATURE_TEMPLATES = [
-    { name: 'Naga Warrior', maxHp: 680, bodyColor: 0x2f8f83, accentColor: 0xd4af37, scale: 1.0, horn: true },
-    { name: 'Dragon', maxHp: 1000, bodyColor: 0x2f9e44, accentColor: 0xf59f00, scale: 1.18, wings: true },
-    { name: 'Dragon Lord', maxHp: 1450, bodyColor: 0xc92a2a, accentColor: 0xffd43b, scale: 1.25, wings: true },
-    { name: 'Giant Spider', maxHp: 820, bodyColor: 0x3b3042, accentColor: 0xe03131, scale: 1.05, horn: false },
-    { name: 'Orc Berserker', maxHp: 560, bodyColor: 0x5c8032, accentColor: 0xadb5bd, scale: 0.96, horn: true },
-    { name: 'Frost Dragon', maxHp: 1350, bodyColor: 0x339af0, accentColor: 0xd0ebff, scale: 1.22, wings: true },
-    { name: 'Cyclops', maxHp: 620, bodyColor: 0x9c6b43, accentColor: 0xfcc419, scale: 1.14, horn: false },
-    { name: 'Demon', maxHp: 1800, bodyColor: 0x9e1b1b, accentColor: 0xff6b00, scale: 1.28, wings: true, horn: true }
+    { name: 'Naga Warrior', maxHp: 680, bodyColor: 0x1ca395, accentColor: 0xf4c430, scale: 1.0, horn: true },
+    { name: 'Dragon', maxHp: 1000, bodyColor: 0x2bbf4d, accentColor: 0xffa914, scale: 1.18, wings: true },
+    { name: 'Dragon Lord', maxHp: 1450, bodyColor: 0xdf2935, accentColor: 0xffe042, scale: 1.25, wings: true },
+    { name: 'Giant Spider', maxHp: 820, bodyColor: 0x4f3a65, accentColor: 0xff3b3b, scale: 1.05, horn: false },
+    { name: 'Orc Berserker', maxHp: 560, bodyColor: 0x6ca632, accentColor: 0xcbd5e1, scale: 0.96, horn: true },
+    { name: 'Frost Dragon', maxHp: 1350, bodyColor: 0x33a1fd, accentColor: 0xe0f2fe, scale: 1.22, wings: true },
+    { name: 'Cyclops', maxHp: 620, bodyColor: 0xb87333, accentColor: 0xffcf33, scale: 1.14, horn: false },
+    { name: 'Demon', maxHp: 1800, bodyColor: 0xc41e22, accentColor: 0xff7700, scale: 1.28, wings: true, horn: true }
   ];
 
   // Tile types
@@ -163,10 +198,18 @@
   const TILE_WATER = 3;
   const TILE_SPECIAL = 4;
 
+  // ==================== REUSABLE SCRATCH VECTORS (ZERO LOOP ALLOCATION) ====================
+  const _projVec = new THREE.Vector3();
+  const _rightVec = new THREE.Vector3(1, 0, -1).normalize();
+  const _forwardVec = new THREE.Vector3(-1, 0, -1).normalize();
+  const _hitPoint = new THREE.Vector3();
+  const _tmpColor = new THREE.Color();
+  const _dummyObj = new THREE.Object3D();
+
   // ==================== STATE ====================
   let mapW = 48;
   let mapH = 48;
-  let tileGrid = []; // [y][x] => { type, r, g, b, label }
+  let tileGrid = [];
   let walkableTiles = [];
 
   const state = {
@@ -183,8 +226,11 @@
     lastTileType: 'Chão de Pedra',
     lastTileX: 10,
     lastTileY: 36,
+    mapWidth: 48,
+    mapHeight: 48,
     gridVisible: true,
-    targetCreatureId: null
+    targetCreatureId: null,
+    graphicsPreset: 'MEDIUM'
   };
 
   let movePath = [];
@@ -193,16 +239,30 @@
   let moveTo = { x: 10, y: 36 };
   let isMoving = false;
 
-  // ==================== THREE.JS SETUP ====================
+  // ==================== THREE.JS RENDERER & CAMERA ====================
   const container = document.getElementById('gl-container');
   const overlayLayer = document.getElementById('overlay-layer');
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0d1118);
+  // Subtle FogExp2 calibrated so center gameplay stays crisp while distant map edges soften
+  scene.fog = new THREE.FogExp2(0x0d1118, 0.0042);
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+  } catch (e) {
+    document.getElementById('error-banner').style.display = 'flex';
+    return;
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setSize(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   container.appendChild(renderer.domElement);
@@ -215,12 +275,17 @@
     frustumHalf * aspect,
     frustumHalf,
     -frustumHalf,
-    -120,
-    240
+    -80,
+    200
   );
 
   const camTarget = new THREE.Vector3(10, 0, 36);
-  const isoDist = 38;
+  const isoDist = 30;
+  function getEffectiveHalfHeight() {
+    const a = window.innerWidth / Math.max(1, window.innerHeight);
+    return a < 1 ? frustumHalf / Math.max(0.66, Math.sqrt(a)) : frustumHalf;
+  }
+
   function updateCameraTransform() {
     camera.position.set(
       camTarget.x + isoDist,
@@ -229,38 +294,280 @@
     );
     camera.lookAt(camTarget);
     const a = window.innerWidth / Math.max(1, window.innerHeight);
-    camera.left = -frustumHalf * a;
-    camera.right = frustumHalf * a;
-    camera.top = frustumHalf;
-    camera.bottom = -frustumHalf;
+    const effH = getEffectiveHalfHeight();
+    camera.left = -effH * a;
+    camera.right = effH * a;
+    camera.top = effH;
+    camera.bottom = -effH;
     camera.updateProjectionMatrix();
   }
   updateCameraTransform();
 
-  // Lighting
-  const ambientLight = new THREE.AmbientLight(0xd9e4f5, 0.72);
-  scene.add(ambientLight);
+  // ==================== ATMOSPHERIC LIGHTING & TIGHT-FIT SHADOWS ====================
+  const hemiLight = new THREE.HemisphereLight(0xaec6e8, 0x3b3228, 0.62);
+  scene.add(hemiLight);
 
-  const dirLight = new THREE.DirectionalLight(0xfff1d6, 0.95);
-  dirLight.position.set(34, 48, 22);
+  const dirLight = new THREE.DirectionalLight(0xffe9c7, 1.15);
+  dirLight.position.set(32, 34, 26);
   dirLight.castShadow = true;
   dirLight.shadow.mapSize.width = 1024;
   dirLight.shadow.mapSize.height = 1024;
-  dirLight.shadow.camera.near = 5;
-  dirLight.shadow.camera.far = 140;
-  const sc = 36;
-  dirLight.shadow.camera.left = -sc;
-  dirLight.shadow.camera.right = sc;
-  dirLight.shadow.camera.top = sc;
-  dirLight.shadow.camera.bottom = -sc;
+  dirLight.shadow.camera.near = 4;
+  dirLight.shadow.camera.far = 92;
+  const tightShadowSpan = 15;
+  dirLight.shadow.camera.left = -tightShadowSpan;
+  dirLight.shadow.camera.right = tightShadowSpan;
+  dirLight.shadow.camera.top = tightShadowSpan;
+  dirLight.shadow.camera.bottom = -tightShadowSpan;
+  // Calibrated bias to prevent shadow acne and floating peter-panning
+  dirLight.shadow.bias = -0.0005;
+  dirLight.shadow.normalBias = 0.035;
   scene.add(dirLight);
   scene.add(dirLight.target);
 
-  const fillLight = new THREE.DirectionalLight(0x6d98e8, 0.32);
-  fillLight.position.set(-28, 22, -24);
-  scene.add(fillLight);
+  // Subtle cool rim light from opposite angle to separate entities from terrain
+  const rimLight = new THREE.DirectionalLight(0x6fa8ff, 0.56);
+  rimLight.position.set(-26, 18, -24);
+  scene.add(rimLight);
 
-  // Groups
+  function updateTightShadowCamera(px, pz) {
+    // Snap slightly to shadow texel grid to prevent edge shimmer while moving
+    const texelSize = (tightShadowSpan * 2) / Math.max(512, dirLight.shadow.mapSize.width);
+    const sx = Math.round(px / texelSize) * texelSize;
+    const sz = Math.round(pz / texelSize) * texelSize;
+    dirLight.position.set(sx + 22, 34, sz + 16);
+    dirLight.target.position.set(sx, 0, sz);
+    dirLight.target.updateMatrixWorld();
+  }
+
+  // ==================== PROCEDURAL TEXTURES & FRESNEL RIM ====================
+  function createRoughnessNoiseTexture() {
+    const size = 64;
+    const data = new Uint8Array(size * size * 4);
+    for (let i = 0; i < size * size; i++) {
+      const h = ((i * 1103515245 + 12345) >>> 16) & 255;
+      const val = 190 + (h % 65);
+      data[i * 4] = val;
+      data[i * 4 + 1] = val;
+      data[i * 4 + 2] = val;
+      data[i * 4 + 3] = 255;
+    }
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const terrainRoughnessMap = createRoughnessNoiseTexture();
+
+  function createGlowSpriteTexture() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.72)');
+    grad.addColorStop(0.7, 'rgba(255,255,255,0.18)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const glowSpriteTex = createGlowSpriteTexture();
+
+  function createAoeSquareTexture() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.fillRect(3, 3, 58, 58);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(3, 3, 58, 58);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const aoeTileTex = createAoeSquareTexture();
+
+  function createRingDecalTexture(innerAlpha, borderWidth) {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createRadialGradient(64, 64, 16, 64, 64, 58);
+    grad.addColorStop(0, `rgba(255,255,255,${innerAlpha})`);
+    grad.addColorStop(0.78, `rgba(255,255,255,${innerAlpha * 0.45})`);
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(64, 64, 58, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = borderWidth;
+    ctx.beginPath();
+    ctx.arc(64, 64, 52, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const playerDecalTex = createRingDecalTexture(0.28, 5);
+  const targetDecalTex = createRingDecalTexture(0.32, 7);
+
+  // Subtle Fresnel rim injection for character & creature materials
+  function applyEntityRim(material, rimHex, strength) {
+    const rimCol = new THREE.Color(rimHex);
+    material.onBeforeCompile = function (shader) {
+      shader.uniforms.uRimColor = { value: rimCol };
+      shader.uniforms.uRimStrength = { value: strength };
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform vec3 uRimColor;
+           uniform float uRimStrength;`
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `float fresnelRim = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.5);
+           gl_FragColor.rgb += uRimColor * fresnelRim * uRimStrength;
+           #include <dithering_fragment>`
+        );
+    };
+    material.needsUpdate = true;
+    return material;
+  }
+
+  // ==================== POST-PROCESSING (SELECTIVE BLOOM + ACES OUTPUT + FXAA) ====================
+  const ACESOutputShader = {
+    uniforms: {
+      tDiffuse: { value: null },
+      exposure: { value: 1.05 }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform float exposure;
+      varying vec2 vUv;
+
+      vec3 ACESFilmicToneMappingCustom(vec3 color) {
+        color *= exposure;
+        const float a = 2.51;
+        const float b = 0.03;
+        const float c = 2.43;
+        const float d = 0.59;
+        const float e = 0.14;
+        return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
+      }
+
+      void main() {
+        vec4 texel = texture2D(tDiffuse, vUv);
+        vec3 mapped = ACESFilmicToneMappingCustom(texel.rgb);
+        vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
+        gl_FragColor = vec4(srgb, texel.a);
+      }
+    `
+  };
+
+  let composer = null;
+  let bloomPass = null;
+  let fxaaPass = null;
+  let acesPass = null;
+
+  function initPostProcessing() {
+    if (typeof THREE.EffectComposer === 'undefined' ||
+        typeof THREE.RenderPass === 'undefined' ||
+        typeof THREE.UnrealBloomPass === 'undefined' ||
+        typeof THREE.ShaderPass === 'undefined') {
+      return;
+    }
+
+    const canHalfFloat = renderer.capabilities.isWebGL2
+      ? renderer.extensions.has('EXT_color_buffer_float')
+      : (renderer.extensions.has('OES_texture_half_float') &&
+         renderer.extensions.has('OES_texture_half_float_linear'));
+
+    const rtParams = {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType
+    };
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const renderTarget = new THREE.WebGLRenderTarget(w, h, rtParams);
+
+    composer = new THREE.EffectComposer(renderer, renderTarget);
+    const renderPass = new THREE.RenderPass(scene, camera);
+    composer.addPass(renderPass);
+
+    // Subtle Selective Bloom: threshold >= 0.9, strength <= 0.3
+    bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(w, h), 0.25, 0.42, 0.91);
+    composer.addPass(bloomPass);
+
+    acesPass = new THREE.ShaderPass(ACESOutputShader);
+    composer.addPass(acesPass);
+
+    if (typeof THREE.FXAAShader !== 'undefined') {
+      fxaaPass = new THREE.ShaderPass(THREE.FXAAShader);
+      updateFxaaResolution();
+      composer.addPass(fxaaPass);
+    }
+  }
+
+  function updateFxaaResolution() {
+    if (!fxaaPass) return;
+    const dpr = renderer.getPixelRatio();
+    fxaaPass.uniforms['resolution'].value.set(
+      1 / Math.max(1, window.innerWidth * dpr),
+      1 / Math.max(1, window.innerHeight * dpr)
+    );
+  }
+
+  initPostProcessing();
+
+  function applyGraphicsPreset(presetCode) {
+    const preset = GRAPHICS_PRESETS[presetCode] || GRAPHICS_PRESETS.MEDIUM;
+    state.graphicsPreset = preset.code;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, preset.maxDpr);
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+
+    renderer.shadowMap.enabled = preset.shadows;
+    dirLight.castShadow = preset.shadows;
+    if (preset.shadows && dirLight.shadow.mapSize.width !== preset.shadowSize) {
+      dirLight.shadow.mapSize.set(preset.shadowSize, preset.shadowSize);
+      if (dirLight.shadow.map) {
+        dirLight.shadow.map.dispose();
+        dirLight.shadow.map = null;
+      }
+      updateTightShadowCamera(playerRoot.position.x, playerRoot.position.z);
+    }
+
+    if (composer) {
+      composer.setPixelRatio(dpr);
+      composer.setSize(window.innerWidth, window.innerHeight);
+      updateFxaaResolution();
+    }
+
+    notifyAndroid();
+  }
+
+  // ==================== SCENE GROUPS & GROUND DECALS ====================
   const mapGroup = new THREE.Group();
   scene.add(mapGroup);
 
@@ -273,26 +580,53 @@
   let gridLines = null;
   let waterMeshRef = null;
   let specialMeshRef = null;
-  let groundRaycastPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const groundRaycastPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-  // Destination & Target Markers
+  // Player ground decal ring
+  const playerGroundDecal = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.18, 1.18),
+    new THREE.MeshBasicMaterial({
+      map: playerDecalTex,
+      color: 0xe2e8f0,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false
+    })
+  );
+  playerGroundDecal.rotation.x = -Math.PI / 2;
+  playerGroundDecal.position.y = 0.062;
+  scene.add(playerGroundDecal);
+
+  // Destination click marker
   const destMarker = new THREE.Mesh(
     new THREE.RingGeometry(0.28, 0.42, 4),
-    new THREE.MeshBasicMaterial({ color: 0x52e5ff, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+    new THREE.MeshBasicMaterial({
+      color: 0x52e5ff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false
+    })
   );
   destMarker.rotation.x = -Math.PI / 2;
   destMarker.rotation.z = Math.PI / 4;
-  destMarker.position.y = 0.08;
+  destMarker.position.y = 0.075;
   destMarker.visible = false;
   scene.add(destMarker);
 
+  // Target selected decal under creature
   const targetMarker = new THREE.Mesh(
-    new THREE.RingGeometry(0.40, 0.50, 4),
-    new THREE.MeshBasicMaterial({ color: 0xff3b30, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
+    new THREE.PlaneGeometry(1.25, 1.25),
+    new THREE.MeshBasicMaterial({
+      map: targetDecalTex,
+      color: 0xff3b30,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false
+    })
   );
   targetMarker.rotation.x = -Math.PI / 2;
-  targetMarker.rotation.z = Math.PI / 4;
-  targetMarker.position.y = 0.09;
+  targetMarker.position.y = 0.068;
   targetMarker.visible = false;
   scene.add(targetMarker);
 
@@ -306,20 +640,18 @@
     }
     const g = new THREE.Group();
 
-    // Base shadow disc
     const baseRing = new THREE.Mesh(
       new THREE.CircleGeometry(0.36, 16),
-      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 })
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false })
     );
     baseRing.rotation.x = -Math.PI / 2;
-    baseRing.position.y = 0.06;
+    baseRing.position.y = 0.056;
     g.add(baseRing);
 
     if (vocCode === 'EK') {
-      // Silver/gold armored knight with sword & shield
-      const armorMat = new THREE.MeshStandardMaterial({ color: 0xc8d0d8, metalness: 0.65, roughness: 0.3 });
-      const goldMat = new THREE.MeshStandardMaterial({ color: 0xe6b830, metalness: 0.75, roughness: 0.25 });
-      const capeMat = new THREE.MeshStandardMaterial({ color: 0xa61e24, roughness: 0.8 });
+      const armorMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0xd0d8e2, metalness: 0.65, roughness: 0.28 }), 0x8fb8ff, 0.36);
+      const goldMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0xf0be32, metalness: 0.78, roughness: 0.22 }), 0xffe49e, 0.30);
+      const capeMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0xc22229, roughness: 0.75 }), 0xff8a8a, 0.28);
 
       const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.62, 8), armorMat);
       torso.position.y = 0.42;
@@ -339,14 +671,16 @@
       crest.position.set(0, 1.02, 0);
       g.add(crest);
 
-      // Cape
       const cape = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.48, 0.06), capeMat);
       cape.position.set(0, 0.45, -0.22);
       cape.rotation.x = 0.14;
       g.add(cape);
 
-      // Sword (right)
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.68, 0.03), new THREE.MeshStandardMaterial({ color: 0xeef3f8, metalness: 0.85, roughness: 0.15 }));
+      // Enchanted Silver Broadsword (emissive edge triggers selective bloom)
+      const blade = new THREE.Mesh(
+        new THREE.BoxGeometry(0.07, 0.68, 0.03),
+        new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0x7dd3fc, emissiveIntensity: 1.25, metalness: 0.85, roughness: 0.15 })
+      );
       blade.position.set(0.32, 0.66, 0.18);
       blade.rotation.x = 0.55;
       g.add(blade);
@@ -354,7 +688,6 @@
       hilt.position.set(0.32, 0.42, 0.04);
       g.add(hilt);
 
-      // Kite shield (left)
       const shield = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.44, 0.34), goldMat);
       shield.position.set(-0.31, 0.48, 0.12);
       const shieldCore = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.24), armorMat);
@@ -362,10 +695,9 @@
       g.add(shield, shieldCore);
 
     } else if (vocCode === 'RP') {
-      // Green & gold archer with bow/crossbow
-      const tunicMat = new THREE.MeshStandardMaterial({ color: 0x2b7a4b, roughness: 0.65 });
-      const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3b341, metalness: 0.6, roughness: 0.3 });
-      const leatherMat = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.75 });
+      const tunicMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0x2f8f56, roughness: 0.6 }), 0x7ef7b2, 0.34);
+      const goldMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0xebbb3d, metalness: 0.62, roughness: 0.28 }), 0xffe699, 0.30);
+      const leatherMat = new THREE.MeshStandardMaterial({ color: 0x704725, roughness: 0.75 });
 
       const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.25, 0.60, 8), tunicMat);
       torso.position.y = 0.41;
@@ -385,32 +717,29 @@
       hood.position.set(0, 0.96, -0.02);
       g.add(hood);
 
-      // Golden Bow in front-right
       const bow = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.035, 6, 16, Math.PI * 1.15), goldMat);
       bow.position.set(0.26, 0.56, 0.22);
       bow.rotation.y = Math.PI / 2;
       bow.rotation.z = -Math.PI * 0.57;
       g.add(bow);
 
-      // Glowing Diamond Arrow
+      // Glowing Diamond Arrow (real HDR emissive for selective bloom)
       const arrow = new THREE.Mesh(
         new THREE.ConeGeometry(0.05, 0.36, 6),
-        new THREE.MeshBasicMaterial({ color: 0x45e6ff })
+        new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x38bdf8, emissiveIntensity: 1.8 })
       );
       arrow.rotation.x = Math.PI / 2;
       arrow.position.set(0.26, 0.56, 0.34);
       g.add(arrow);
 
-      // Quiver
       const quiver = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.06, 0.38, 6), leatherMat);
       quiver.position.set(-0.12, 0.56, -0.20);
       quiver.rotation.z = -0.35;
       g.add(quiver);
 
     } else if (vocCode === 'MS') {
-      // Crimson / purple sorcerer with flaming energy staff
-      const robeMat = new THREE.MeshStandardMaterial({ color: 0x7b1fa2, roughness: 0.6 });
-      const trimMat = new THREE.MeshStandardMaterial({ color: 0xd32f2f, roughness: 0.45 });
+      const robeMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0x8b25ba, roughness: 0.55 }), 0xe879f9, 0.38);
+      const trimMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0xe63535, roughness: 0.45 }), 0xff9e7d, 0.32);
       const goldMat = new THREE.MeshStandardMaterial({ color: 0xffb703, metalness: 0.7, roughness: 0.25 });
 
       const robe = new THREE.Mesh(new THREE.ConeGeometry(0.30, 0.76, 10), robeMat);
@@ -427,29 +756,27 @@
       head.position.y = 0.86;
       g.add(head);
 
-      // Wizard hat
       const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.03, 12), trimMat);
       hatBrim.position.y = 0.96;
       const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.38, 10), robeMat);
       hatCone.position.y = 1.15;
       g.add(hatBrim, hatCone);
 
-      // Staff of Fire/Energy
       const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.95, 6), goldMat);
       staff.position.set(0.30, 0.56, 0.16);
       g.add(staff);
 
+      // Glowing Fire/Energy Staff Orb
       const orb = new THREE.Mesh(
         new THREE.OctahedronGeometry(0.11, 0),
-        new THREE.MeshBasicMaterial({ color: 0xff5722 })
+        new THREE.MeshStandardMaterial({ color: 0xff8a4c, emissive: 0xff4500, emissiveIntensity: 1.9 })
       );
       orb.position.set(0.30, 1.08, 0.16);
       g.add(orb);
 
     } else {
-      // ED: Teal / green druid with Cobra Rod
-      const robeMat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.65 });
-      const leafMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.55 });
+      const robeMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0x118a80, roughness: 0.6 }), 0x5eead4, 0.38);
+      const leafMat = applyEntityRim(new THREE.MeshStandardMaterial({ color: 0x26d166, roughness: 0.5 }), 0x86efac, 0.32);
       const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.6, roughness: 0.3 });
 
       const robe = new THREE.Mesh(new THREE.ConeGeometry(0.29, 0.74, 10), robeMat);
@@ -465,13 +792,11 @@
       head.position.y = 0.85;
       g.add(head);
 
-      // Antler / Emerald crown
       const crown = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.03, 6, 12), leafMat);
       crown.rotation.x = Math.PI / 2;
       crown.position.y = 0.95;
       g.add(crown);
 
-      // Cobra Rod
       const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.92, 6), new THREE.MeshStandardMaterial({ color: 0x115e59 }));
       rod.position.set(0.30, 0.55, 0.16);
       g.add(rod);
@@ -480,49 +805,72 @@
       cobraHead.position.set(0.30, 1.04, 0.16);
       g.add(cobraHead);
 
-      const emerald = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), new THREE.MeshBasicMaterial({ color: 0x34d399 }));
+      // Glowing Cobra Rod Emerald
+      const emerald = new THREE.Mesh(
+        new THREE.SphereGeometry(0.06, 8, 8),
+        new THREE.MeshStandardMaterial({ color: 0x6ee7b7, emissive: 0x10b981, emissiveIntensity: 1.85 })
+      );
       emerald.position.set(0.32, 1.06, 0.21);
       g.add(emerald);
     }
 
     playerRoot.add(g);
+    playerGroundDecal.material.color.set(VOCATIONS[vocCode].decalColor);
   }
 
-  // ==================== COLOR CLASSIFICATION ====================
+  // ==================== COLOR CLASSIFICATION & TERRAIN DESATURATION ====================
   function classifyPixel(r, g, b, a) {
     if (a < 20) {
       return { type: TILE_WALL, label: 'Vazio / Rocha' };
     }
     const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
     const brightness = (r + g + b) / 3;
 
-    // 1. Yellow / Orange -> Stairs / Hole / Lava
     if (r >= 175 && g >= 65 && b <= 95 && (r - b) >= 85) {
       const isLava = g < 150;
       return { type: TILE_SPECIAL, label: isLava ? 'Lava / Portal' : 'Escada / Buraco' };
     }
-
-    // 2. Blue -> Water (#3366CC and blue shades)
     if (b >= 90 && b - r >= 24 && b - g >= 10) {
       return { type: TILE_WATER, label: 'Água' };
     }
-
-    // 3. Green -> Grass / Vegetation
     if (g >= 70 && g - r >= 14 && g - b >= 12) {
       return { type: TILE_GRASS, label: 'Grama / Vegetação' };
     }
-
-    // 4. Black / Very Dark Gray / Dark Brown -> Wall / Rock
     if (brightness <= 102 || maxC <= 110) {
       return { type: TILE_WALL, label: 'Parede / Rocha' };
     }
-
-    // 5. Light Gray / Beige / Light Brown -> Walkable Floor
     if (r - b > 26) {
       return { type: TILE_FLOOR, label: 'Chão de Terra / Areia' };
     }
     return { type: TILE_FLOOR, label: 'Chão de Pedra' };
+  }
+
+  // Desaturate and slightly compress contrast + procedural hash micro-variation to break tile repetition
+  function setTerrainTileColor(outColor, r, g, b, x, y, satFactor, contrastFactor) {
+    let nr = r / 255;
+    let ng = g / 255;
+    let nb = b / 255;
+
+    const lum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+    nr = lum + (nr - lum) * satFactor;
+    ng = lum + (ng - lum) * satFactor;
+    nb = lum + (nb - lum) * satFactor;
+
+    // Gentle contrast compression around 0.42
+    nr = 0.42 + (nr - 0.42) * contrastFactor;
+    ng = 0.42 + (ng - 0.42) * contrastFactor;
+    nb = 0.42 + (nb - 0.42) * contrastFactor;
+
+    // Deterministic procedural micro-variation per SQM
+    const h = (((x * 374761393 + y * 668265263) ^ 0x5bf03635) >>> 0) % 1000;
+    const micro = ((h / 1000) - 0.5) * 0.075;
+    const warmShift = (((h % 7) - 3) * 0.006);
+
+    outColor.setRGB(
+      Math.max(0.05, Math.min(0.88, nr + micro + warmShift)),
+      Math.max(0.05, Math.min(0.88, ng + micro)),
+      Math.max(0.05, Math.min(0.88, nb + micro - warmShift))
+    );
   }
 
   function isWalkable(x, y) {
@@ -547,6 +895,8 @@
   function build3DMapFromImageData(imgData, width, height) {
     mapW = width;
     mapH = height;
+    state.mapWidth = width;
+    state.mapHeight = height;
     tileGrid = [];
     walkableTiles = [];
 
@@ -584,11 +934,8 @@
         } else if (info.type === TILE_GRASS) {
           grasses.push(cell);
           walkableTiles.push(cell);
-          // Low-density random bushes/trees (~13%)
           const hash = ((x * 73856093) ^ (y * 19349663)) >>> 0;
-          if ((hash % 100) < 13) {
-            bushes.push(cell);
-          }
+          if ((hash % 100) < 13) bushes.push(cell);
         } else if (info.type === TILE_WATER) {
           waters.push(cell);
         } else if (info.type === TILE_SPECIAL) {
@@ -601,55 +948,62 @@
       tileGrid.push(row);
     }
 
-    const dummy = new THREE.Object3D();
-    const tmpColor = new THREE.Color();
-
-    // 1. Walkable Floor (y = 0, height = 0.1)
+    // 1. Walkable Floor (desaturated + low contrast + roughness noise)
     if (floors.length > 0) {
-      const geo = new THREE.BoxGeometry(0.98, 0.1, 0.98);
-      const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.04 });
+      const geo = new THREE.BoxGeometry(0.985, 0.1, 0.985);
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.92,
+        roughnessMap: terrainRoughnessMap,
+        metalness: 0.02
+      });
       const inst = new THREE.InstancedMesh(geo, mat, floors.length);
       inst.receiveShadow = true;
       floors.forEach((c, i) => {
-        dummy.position.set(c.x, 0, c.y);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        tmpColor.setRGB(c.r / 255, c.g / 255, c.b / 255);
-        inst.setColorAt(i, tmpColor);
+        _dummyObj.position.set(c.x, 0, c.y);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.updateMatrix();
+        inst.setMatrixAt(i, _dummyObj.matrix);
+        setTerrainTileColor(_tmpColor, c.r, c.g, c.b, c.x, c.y, 0.62, 0.82);
+        inst.setColorAt(i, _tmpColor);
       });
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       mapGroup.add(inst);
     }
 
-    // 2. Grass (y = 0, height = 0.1)
+    // 2. Grass (desaturated + procedural micro-variation)
     if (grasses.length > 0) {
-      const geo = new THREE.BoxGeometry(0.98, 0.1, 0.98);
-      const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.02 });
+      const geo = new THREE.BoxGeometry(0.985, 0.1, 0.985);
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.94,
+        roughnessMap: terrainRoughnessMap,
+        metalness: 0.01
+      });
       const inst = new THREE.InstancedMesh(geo, mat, grasses.length);
       inst.receiveShadow = true;
       grasses.forEach((c, i) => {
-        dummy.position.set(c.x, 0, c.y);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        tmpColor.setRGB(c.r / 255, c.g / 255, c.b / 255);
-        inst.setColorAt(i, tmpColor);
+        _dummyObj.position.set(c.x, 0, c.y);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.updateMatrix();
+        inst.setMatrixAt(i, _dummyObj.matrix);
+        setTerrainTileColor(_tmpColor, c.r, c.g, c.b, c.x, c.y, 0.64, 0.85);
+        inst.setColorAt(i, _tmpColor);
       });
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       mapGroup.add(inst);
     }
 
-    // 2b. Low-density Bush/Tree Props on Grass
+    // 2b. Low-density Bush/Tree Props
     if (bushes.length > 0) {
       const trunkGeo = new THREE.CylinderGeometry(0.06, 0.09, 0.34, 6);
-      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6d4c2f, roughness: 0.9 });
+      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c422c, roughness: 0.92 });
       const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, bushes.length);
 
       const crownGeo = new THREE.DodecahedronGeometry(0.24, 0);
-      const crownMat = new THREE.MeshStandardMaterial({ color: 0x2f8e3b, roughness: 0.8 });
+      const crownMat = new THREE.MeshStandardMaterial({ color: 0x357a3f, roughness: 0.86 });
       const crownInst = new THREE.InstancedMesh(crownGeo, crownMat, bushes.length);
       crownInst.castShadow = true;
 
@@ -657,16 +1011,16 @@
         const jx = (((c.x * 31 + c.y * 17) % 5) - 2) * 0.07;
         const jz = (((c.x * 13 + c.y * 29) % 5) - 2) * 0.07;
         const isTree = ((c.x + c.y) % 2 === 0);
-        dummy.position.set(c.x + jx, isTree ? 0.22 : 0.12, c.y + jz);
-        dummy.scale.set(1, isTree ? 1 : 0.5, 1);
-        dummy.updateMatrix();
-        trunkInst.setMatrixAt(i, dummy.matrix);
+        _dummyObj.position.set(c.x + jx, isTree ? 0.22 : 0.12, c.y + jz);
+        _dummyObj.scale.set(1, isTree ? 1 : 0.5, 1);
+        _dummyObj.updateMatrix();
+        trunkInst.setMatrixAt(i, _dummyObj.matrix);
 
-        dummy.position.set(c.x + jx, isTree ? 0.48 : 0.24, c.y + jz);
-        const s = isTree ? 1.15 : 0.82;
-        dummy.scale.set(s, s, s);
-        dummy.updateMatrix();
-        crownInst.setMatrixAt(i, dummy.matrix);
+        _dummyObj.position.set(c.x + jx, isTree ? 0.48 : 0.24, c.y + jz);
+        const s = isTree ? 1.12 : 0.80;
+        _dummyObj.scale.set(s, s, s);
+        _dummyObj.updateMatrix();
+        crownInst.setMatrixAt(i, _dummyObj.matrix);
       });
       trunkInst.instanceMatrix.needsUpdate = true;
       crownInst.instanceMatrix.needsUpdate = true;
@@ -674,26 +1028,30 @@
       mapGroup.add(crownInst);
     }
 
-    // 3. Walls / Rocks (height = 1.8, non-walkable)
+    // 3. Walls / Rocks (height = 1.8, desaturated slate/earth + roughness noise)
     if (walls.length > 0) {
       const geo = new THREE.BoxGeometry(0.99, 1.8, 0.99);
-      const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.05 });
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.94,
+        roughnessMap: terrainRoughnessMap,
+        metalness: 0.04
+      });
       const inst = new THREE.InstancedMesh(geo, mat, walls.length);
       inst.castShadow = true;
       inst.receiveShadow = true;
       walls.forEach((c, i) => {
-        // Subtle natural variation around 1.8
         const hVar = 1.0 + (((c.x * 19 + c.y * 37) % 5) - 2) * 0.03;
-        dummy.position.set(c.x, (1.8 * hVar) / 2 - 0.05, c.y);
-        dummy.scale.set(1, hVar, 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        // Slightly lift very black rock so edges remain legible under isometric lighting
-        const cr = Math.max(36, Math.min(92, c.r + 18)) / 255;
-        const cg = Math.max(36, Math.min(90, c.g + 16)) / 255;
-        const cb = Math.max(38, Math.min(92, c.b + 18)) / 255;
-        tmpColor.setRGB(cr, cg, cb);
-        inst.setColorAt(i, tmpColor);
+        _dummyObj.position.set(c.x, (1.8 * hVar) / 2 - 0.05, c.y);
+        _dummyObj.scale.set(1, hVar, 1);
+        _dummyObj.updateMatrix();
+        inst.setMatrixAt(i, _dummyObj.matrix);
+
+        const cr = Math.max(46, Math.min(92, c.r + 22));
+        const cg = Math.max(46, Math.min(90, c.g + 20));
+        const cb = Math.max(50, Math.min(96, c.b + 24));
+        setTerrainTileColor(_tmpColor, cr, cg, cb, c.x, c.y, 0.45, 0.8);
+        inst.setColorAt(i, _tmpColor);
       });
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
@@ -707,21 +1065,21 @@
         color: 0xffffff,
         transparent: true,
         opacity: 0.78,
-        roughness: 0.15,
-        metalness: 0.12
+        roughness: 0.16,
+        metalness: 0.14
       });
       const inst = new THREE.InstancedMesh(geo, mat, waters.length);
       waters.forEach((c, i) => {
-        dummy.position.set(c.x, -0.15, c.y);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        tmpColor.setRGB(
-          Math.max(0.14, c.r / 255),
-          Math.max(0.30, c.g / 255),
-          Math.max(0.68, c.b / 255)
+        _dummyObj.position.set(c.x, -0.15, c.y);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.updateMatrix();
+        inst.setMatrixAt(i, _dummyObj.matrix);
+        _tmpColor.setRGB(
+          Math.max(0.12, (c.r / 255) * 0.75),
+          Math.max(0.28, (c.g / 255) * 0.85),
+          Math.max(0.62, (c.b / 255) * 0.92)
         );
-        inst.setColorAt(i, tmpColor);
+        inst.setColorAt(i, _tmpColor);
       });
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
@@ -731,23 +1089,23 @@
       waterMeshRef = null;
     }
 
-    // 5. Yellow / Orange -> Stairs / Hole / Lava (glowing highlighted tile)
+    // 5. Special Highlighted Tiles (Stairs / Lava / Crystals) -> real emissives for selective bloom
     if (specials.length > 0) {
       const geo = new THREE.BoxGeometry(0.92, 0.14, 0.92);
       const mat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        emissive: 0xffaa00,
-        emissiveIntensity: 0.55,
+        emissive: 0xffaa22,
+        emissiveIntensity: 1.28,
         roughness: 0.35
       });
       const inst = new THREE.InstancedMesh(geo, mat, specials.length);
       specials.forEach((c, i) => {
-        dummy.position.set(c.x, 0.02, c.y);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        tmpColor.setRGB(c.r / 255, c.g / 255, c.b / 255);
-        inst.setColorAt(i, tmpColor);
+        _dummyObj.position.set(c.x, 0.02, c.y);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.updateMatrix();
+        inst.setMatrixAt(i, _dummyObj.matrix);
+        _tmpColor.setRGB(c.r / 255, c.g / 255, c.b / 255);
+        inst.setColorAt(i, _tmpColor);
       });
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
@@ -760,22 +1118,21 @@
     // SQM Grid Overlay
     const gridPoints = [];
     for (let x = 0; x <= width; x++) {
-      gridPoints.push(x - 0.5, 0.06, -0.5, x - 0.5, 0.06, height - 0.5);
+      gridPoints.push(x - 0.5, 0.058, -0.5, x - 0.5, 0.058, height - 0.5);
     }
     for (let y = 0; y <= height; y++) {
-      gridPoints.push(-0.5, 0.06, y - 0.5, width - 0.5, 0.06, y - 0.5);
+      gridPoints.push(-0.5, 0.058, y - 0.5, width - 0.5, 0.058, y - 0.5);
     }
     const gridGeo = new THREE.BufferGeometry();
     gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gridPoints, 3));
-    const gridMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18 });
+    const gridMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.14 });
     gridLines = new THREE.LineSegments(gridGeo, gridMat);
     gridLines.visible = state.gridVisible;
     scene.add(gridLines);
 
-    // Place Player on a good walkable tile (prefer near 10,36 if walkable, else center-most walkable)
+    // Spawn player
     let spawn = walkableTiles.find(t => t.x === 10 && t.y === 36) || null;
     if (!spawn && walkableTiles.length > 0) {
-      // Pick closest walkable tile to map center
       const cx = width / 2, cy = height / 2;
       spawn = walkableTiles.reduce((best, cur) => {
         const d1 = (best.x - cx) ** 2 + (best.y - cy) ** 2;
@@ -799,8 +1156,9 @@
     destMarker.visible = false;
 
     playerRoot.position.set(spawn.x, 0, spawn.y);
+    playerGroundDecal.position.set(spawn.x, 0.062, spawn.y);
     camTarget.set(spawn.x, 0, spawn.y);
-    dirLight.target.position.set(spawn.x, 0, spawn.y);
+    updateTightShadowCamera(spawn.x, spawn.y);
     updateCameraTransform();
 
     spawnCreatures();
@@ -815,8 +1173,16 @@
     const group = new THREE.Group();
     const s = tpl.scale;
 
-    const bodyMat = new THREE.MeshStandardMaterial({ color: tpl.bodyColor, roughness: 0.55 });
-    const accMat = new THREE.MeshStandardMaterial({ color: tpl.accentColor, metalness: 0.35, roughness: 0.4 });
+    const bodyMat = applyEntityRim(
+      new THREE.MeshStandardMaterial({ color: tpl.bodyColor, roughness: 0.45 }),
+      tpl.accentColor,
+      0.42
+    );
+    const accMat = applyEntityRim(
+      new THREE.MeshStandardMaterial({ color: tpl.accentColor, metalness: 0.38, roughness: 0.34 }),
+      0xffffff,
+      0.28
+    );
 
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18 * s, 0.28 * s, 0.58 * s, 8), bodyMat);
     body.position.y = 0.32 * s;
@@ -829,8 +1195,7 @@
     group.add(head);
 
     if (tpl.wings) {
-      const wingGeo = new THREE.BoxGeometry(0.56 * s, 0.28 * s, 0.05 * s);
-      const wing = new THREE.Mesh(wingGeo, bodyMat);
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.56 * s, 0.28 * s, 0.05 * s), bodyMat);
       wing.position.set(0, 0.48 * s, -0.14 * s);
       group.add(wing);
     }
@@ -862,7 +1227,6 @@
     clearCreatures();
     if (walkableTiles.length === 0) return;
 
-    // Pick 7-8 well-spaced walkable tiles at least 4 SQM away from player spawn
     const candidates = walkableTiles.filter(t =>
       Math.abs(t.x - state.gridX) + Math.abs(t.y - state.gridY) >= 5
     );
@@ -876,7 +1240,6 @@
       const tooClose = chosen.some(p => Math.abs(p.x - t.x) + Math.abs(p.y - t.y) < 4);
       if (!tooClose) chosen.push(t);
     }
-    // Fallback fill if spacing filtered too many
     for (let i = 0; i < pool.length && chosen.length < targetCount; i++) {
       if (!chosen.includes(pool[i])) chosen.push(pool[i]);
     }
@@ -927,15 +1290,17 @@
     });
   }
 
-  function projectToScreen(vec3) {
-    const v = vec3.clone().project(camera);
-    const sx = (v.x * 0.5 + 0.5) * window.innerWidth;
-    const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
-    return { x: sx, y: sy, visible: v.z >= -1 && v.z <= 1 };
+  function projectToScreen(wx, wy, wz, outObj) {
+    _projVec.set(wx, wy, wz).project(camera);
+    outObj.x = (_projVec.x * 0.5 + 0.5) * window.innerWidth;
+    outObj.y = (-_projVec.y * 0.5 + 0.5) * window.innerHeight;
+    outObj.visible = _projVec.z >= -1 && _projVec.z <= 1;
   }
+  const _screenPt = { x: 0, y: 0, visible: false };
 
-  function updateCreatureHUDs(dt) {
-    for (const c of creatures) {
+  function updateCreatureHUDs(dt, now) {
+    for (let i = 0; i < creatures.length; i++) {
+      const c = creatures[i];
       if (!c.alive) {
         c.domEl.style.opacity = '0';
         c.respawnTimer -= dt;
@@ -952,15 +1317,14 @@
         continue;
       }
 
-      const pos = projectToScreen(new THREE.Vector3(c.x, 1.35, c.y));
-      if (!pos.visible || pos.x < -60 || pos.x > window.innerWidth + 60 || pos.y < -40 || pos.y > window.innerHeight + 40) {
+      projectToScreen(c.x, 1.35, c.y, _screenPt);
+      if (!_screenPt.visible || _screenPt.x < -60 || _screenPt.x > window.innerWidth + 60 || _screenPt.y < -40 || _screenPt.y > window.innerHeight + 40) {
         c.domEl.style.opacity = '0';
       } else {
         c.domEl.style.opacity = '1';
-        c.domEl.style.left = `${pos.x}px`;
-        c.domEl.style.top = `${pos.y}px`;
-        const isTgt = state.targetCreatureId === c.id;
-        c.nameEl.className = isTgt ? 'creature-name targeted' : 'creature-name';
+        c.domEl.style.left = `${_screenPt.x}px`;
+        c.domEl.style.top = `${_screenPt.y}px`;
+        c.nameEl.className = (state.targetCreatureId === c.id) ? 'creature-name targeted' : 'creature-name';
       }
     }
 
@@ -968,7 +1332,9 @@
       const tgt = creatures.find(c => c.id === state.targetCreatureId && c.alive);
       if (tgt) {
         targetMarker.visible = true;
-        targetMarker.position.set(tgt.x, 0.09, tgt.y);
+        targetMarker.position.set(tgt.x, 0.068, tgt.y);
+        const pulse = 1.0 + Math.sin(now * 0.008) * 0.08;
+        targetMarker.scale.set(pulse, pulse, 1);
       } else {
         targetMarker.visible = false;
         state.targetCreatureId = null;
@@ -986,9 +1352,9 @@
         continue;
       }
       const p = ft.age / ft.duration;
-      const pos = projectToScreen(new THREE.Vector3(ft.worldPos.x, ft.worldPos.y + p * 1.15, ft.worldPos.z));
-      ft.el.style.left = `${pos.x}px`;
-      ft.el.style.top = `${pos.y}px`;
+      projectToScreen(ft.worldPos.x, ft.worldPos.y + p * 1.15, ft.worldPos.z, _screenPt);
+      ft.el.style.left = `${_screenPt.x}px`;
+      ft.el.style.top = `${_screenPt.y}px`;
       ft.el.style.opacity = String(p < 0.7 ? 1 : 1 - (p - 0.7) / 0.3);
     }
   }
@@ -1032,7 +1398,6 @@
         const ny = cur.y + dy;
         const nk = key(nx, ny);
         if (closed.has(nk) || !isWalkable(nx, ny)) continue;
-        // Prevent diagonal corner cutting through walls/water
         if (dx !== 0 && dy !== 0) {
           if (!isWalkable(cur.x + dx, cur.y) || !isWalkable(cur.x, cur.y + dy)) continue;
         }
@@ -1054,69 +1419,355 @@
     return [];
   }
 
-  // ==================== SPELL VFX & COMBAT ====================
-  const activeVfx = [];
+  // ==================== POOLED VFX & AOE SYSTEM (NO POINTLIGHT PER PROJECTILE) ====================
+  // 1. Pooled Particle System (THREE.Points)
+  const MAX_PARTICLES = 320;
+  const pPositions = new Float32Array(MAX_PARTICLES * 3);
+  const pColors = new Float32Array(MAX_PARTICLES * 3);
+  const particlePool = [];
+  for (let i = 0; i < MAX_PARTICLES; i++) {
+    pPositions[i * 3 + 1] = -999;
+    particlePool.push({
+      active: false,
+      x: 0, y: -999, z: 0,
+      vx: 0, vy: 0, vz: 0,
+      gravity: 0,
+      r: 1, g: 1, b: 1,
+      age: 0,
+      duration: 0.5
+    });
+  }
+  const particleGeo = new THREE.BufferGeometry();
+  particleGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+  particleGeo.setAttribute('color', new THREE.BufferAttribute(pColors, 3));
+  const particleMat = new THREE.PointsMaterial({
+    size: 0.42,
+    map: glowSpriteTex,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const particlePoints = new THREE.Points(particleGeo, particleMat);
+  particlePoints.frustumCulled = false;
+  effectsGroup.add(particlePoints);
 
-  function addVfx(mesh, duration, onUpdate) {
+  function emitPooledParticles(cx, cy, cz, count, hexColor, speed, upward, gravity, duration) {
+    const preset = GRAPHICS_PRESETS[state.graphicsPreset] || GRAPHICS_PRESETS.MEDIUM;
+    const scaledCount = Math.max(2, Math.round(count * preset.particleScale));
+    _tmpColor.setHex(hexColor);
+    // Boost RGB > 1.0 slightly so genuine spell sparks trigger selective bloom
+    const cr = _tmpColor.r * 1.45;
+    const cg = _tmpColor.g * 1.45;
+    const cb = _tmpColor.b * 1.45;
+
+    let spawned = 0;
+    for (let i = 0; i < MAX_PARTICLES && spawned < scaledCount; i++) {
+      const p = particlePool[i];
+      if (p.active) continue;
+      p.active = true;
+      p.x = cx + (Math.random() - 0.5) * 0.35;
+      p.y = cy + Math.random() * 0.25;
+      p.z = cz + (Math.random() - 0.5) * 0.35;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = speed * (0.4 + Math.random() * 0.8);
+      p.vx = Math.cos(ang) * spd;
+      p.vz = Math.sin(ang) * spd;
+      p.vy = upward * (0.6 + Math.random() * 0.7);
+      p.gravity = gravity;
+      p.r = cr; p.g = cg; p.b = cb;
+      p.age = 0;
+      p.duration = duration * (0.75 + Math.random() * 0.45);
+      spawned++;
+    }
+  }
+
+  // 2. Pooled AoE Ground Indicator Tiles (InstancedMesh with crisp border + translucent fill)
+  const MAX_AOE_TILES = 64;
+  const aoeTileGeo = new THREE.PlaneGeometry(0.94, 0.94);
+  aoeTileGeo.rotateX(-Math.PI / 2);
+  const aoeTileMat = new THREE.MeshBasicMaterial({
+    map: aoeTileTex,
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const aoeInstMesh = new THREE.InstancedMesh(aoeTileGeo, aoeTileMat, MAX_AOE_TILES);
+  aoeInstMesh.frustumCulled = false;
+  aoeInstMesh.count = 0;
+  effectsGroup.add(aoeInstMesh);
+
+  const activeAoeBatches = [];
+  function spawnAoeGroundIndicator(tiles, hexColor, duration) {
+    _tmpColor.setHex(hexColor);
+    activeAoeBatches.push({
+      tiles,
+      r: _tmpColor.r,
+      g: _tmpColor.g,
+      b: _tmpColor.b,
+      age: 0,
+      duration
+    });
+  }
+
+  // 3. Pooled Expanding Ring Waves (Mesh pool)
+  const RING_POOL_SIZE = 12;
+  const sharedRingGeo = new THREE.RingGeometry(0.24, 0.48, 28);
+  sharedRingGeo.rotateX(-Math.PI / 2);
+  const ringPool = [];
+  for (let i = 0; i < RING_POOL_SIZE; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(sharedRingGeo, mat);
+    mesh.visible = false;
     effectsGroup.add(mesh);
-    activeVfx.push({ mesh, age: 0, duration, onUpdate });
+    ringPool.push({ mesh, mat, active: false, age: 0, duration: 0.4, maxRadius: 2.0 });
   }
 
-  function spawnRingBurst(cx, cz, color, maxRadius, duration) {
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.25, 0.55, 24),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(cx, 0.14, cz);
-    addVfx(ring, duration, (p) => {
-      const s = 0.4 + p * maxRadius;
-      ring.scale.set(s, s, 1);
-      ring.material.opacity = 1 - p;
+  function spawnRingBurst(cx, cz, hexColor, maxRadius, duration) {
+    const slot = ringPool.find(r => !r.active) || ringPool[0];
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = duration;
+    slot.maxRadius = maxRadius;
+    slot.mesh.position.set(cx, 0.12, cz);
+    slot.mesh.scale.set(0.4, 1, 0.4);
+    slot.mat.color.setHex(hexColor).multiplyScalar(1.35);
+    slot.mat.opacity = 0.92;
+    slot.mesh.visible = true;
+  }
+
+  // 4. Pooled Spell Pillars via single InstancedMesh (1 draw call for 7x7 storms!)
+  const MAX_PILLARS = 64;
+  const sharedPillarGeo = new THREE.CylinderGeometry(0.14, 0.30, 1.0, 8);
+  const pillarMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const pillarInstMesh = new THREE.InstancedMesh(sharedPillarGeo, pillarMat, MAX_PILLARS);
+  pillarInstMesh.frustumCulled = false;
+  pillarInstMesh.count = 0;
+  effectsGroup.add(pillarInstMesh);
+
+  const activePillarBatches = [];
+  function spawnAreaPillars(tiles, hexColor, height, duration) {
+    _tmpColor.setHex(hexColor).multiplyScalar(1.3);
+    activePillarBatches.push({
+      tiles,
+      height,
+      r: _tmpColor.r,
+      g: _tmpColor.g,
+      b: _tmpColor.b,
+      age: 0,
+      duration
     });
   }
 
-  function spawnAreaPillars(tiles, color, height, duration) {
-    const grp = new THREE.Group();
-    const geo = new THREE.CylinderGeometry(0.18, 0.34, height, 8);
-    tiles.forEach(([tx, tz]) => {
-      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.82 });
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(tx, height * 0.45, tz);
-      grp.add(m);
+  // 5. Pooled Additive Billboard Sprites for Projectiles & Flashes (zero PointLight!)
+  const BILLBOARD_POOL_SIZE = 16;
+  const billboardPool = [];
+  for (let i = 0; i < BILLBOARD_POOL_SIZE; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: glowSpriteTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
     });
-    addVfx(grp, duration, (p) => {
-      grp.children.forEach(ch => {
-        ch.scale.set(1 - p * 0.4, 0.5 + Math.sin(p * Math.PI) * 0.9, 1 - p * 0.4);
-        ch.material.opacity = (1 - p) * 0.85;
-      });
+    const sprite = new THREE.Sprite(mat);
+    sprite.visible = false;
+    effectsGroup.add(sprite);
+    billboardPool.push({
+      sprite, mat, active: false,
+      sx: 0, sz: 0, tx: 0, tz: 0,
+      age: 0, duration: 0.28,
+      onImpact: null, impacted: false,
+      isFlash: false
     });
   }
 
-  function spawnProjectile(sx, sz, tx, tz, color, onImpact) {
-    const orb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 8, 8),
-      new THREE.MeshBasicMaterial({ color })
-    );
-    orb.position.set(sx, 0.72, sz);
-    let impacted = false;
-    addVfx(orb, 0.28, (p) => {
-      orb.position.x = sx + (tx - sx) * p;
-      orb.position.z = sz + (tz - sz) * p;
-      orb.position.y = 0.72 + Math.sin(p * Math.PI) * 0.55;
-      if (p >= 0.95 && !impacted) {
-        impacted = true;
-        onImpact();
+  function spawnAdditiveFlash(wx, wy, wz, hexColor, scale, duration) {
+    const slot = billboardPool.find(b => !b.active);
+    if (!slot) return;
+    slot.active = true;
+    slot.isFlash = true;
+    slot.age = 0;
+    slot.duration = duration;
+    slot.sprite.position.set(wx, wy, wz);
+    slot.sprite.scale.set(scale, scale, 1);
+    slot.mat.color.setHex(hexColor).multiplyScalar(1.65);
+    slot.mat.opacity = 0.95;
+    slot.sprite.visible = true;
+    slot.onImpact = null;
+  }
+
+  function spawnProjectile(sx, sz, tx, tz, hexColor, onImpact) {
+    const slot = billboardPool.find(b => !b.active) || billboardPool[0];
+    slot.active = true;
+    slot.isFlash = false;
+    slot.sx = sx; slot.sz = sz;
+    slot.tx = tx; slot.tz = tz;
+    slot.age = 0;
+    slot.duration = 0.26;
+    slot.impacted = false;
+    slot.onImpact = onImpact;
+    slot.sprite.position.set(sx, 0.72, sz);
+    slot.sprite.scale.set(0.85, 0.85, 1);
+    slot.mat.color.setHex(hexColor).multiplyScalar(1.75);
+    slot.mat.opacity = 1.0;
+    slot.sprite.visible = true;
+  }
+
+  function updatePooledVfx(dt) {
+    // Update particles
+    let anyParticleDirty = false;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = particlePool[i];
+      if (!p.active) continue;
+      anyParticleDirty = true;
+      p.age += dt;
+      if (p.age >= p.duration) {
+        p.active = false;
+        pPositions[i * 3 + 1] = -999;
+        continue;
       }
-    });
+      p.vy -= p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const fade = 1 - (p.age / p.duration);
+      pPositions[i * 3] = p.x;
+      pPositions[i * 3 + 1] = p.y;
+      pPositions[i * 3 + 2] = p.z;
+      pColors[i * 3] = p.r * fade;
+      pColors[i * 3 + 1] = p.g * fade;
+      pColors[i * 3 + 2] = p.b * fade;
+    }
+    if (anyParticleDirty) {
+      particleGeo.attributes.position.needsUpdate = true;
+      particleGeo.attributes.color.needsUpdate = true;
+    }
+
+    // Update expanding rings
+    for (let i = 0; i < RING_POOL_SIZE; i++) {
+      const r = ringPool[i];
+      if (!r.active) continue;
+      r.age += dt;
+      if (r.age >= r.duration) {
+        r.active = false;
+        r.mesh.visible = false;
+        continue;
+      }
+      const p = r.age / r.duration;
+      const s = 0.45 + p * r.maxRadius;
+      r.mesh.scale.set(s, 1, s);
+      r.mat.opacity = (1 - p) * 0.92;
+    }
+
+    // Update billboards (projectiles & flashes)
+    for (let i = 0; i < BILLBOARD_POOL_SIZE; i++) {
+      const b = billboardPool[i];
+      if (!b.active) continue;
+      b.age += dt;
+      const p = Math.min(1, b.age / b.duration);
+      if (b.isFlash) {
+        b.mat.opacity = (1 - p) * 0.95;
+        const sc = 1.0 + p * 0.55;
+        b.sprite.scale.multiplyScalar(0.99);
+      } else {
+        b.sprite.position.set(
+          b.sx + (b.tx - b.sx) * p,
+          0.72 + Math.sin(p * Math.PI) * 0.52,
+          b.sz + (b.tz - b.sz) * p
+        );
+        if (p >= 0.94 && !b.impacted) {
+          b.impacted = true;
+          if (b.onImpact) b.onImpact();
+        }
+      }
+      if (b.age >= b.duration) {
+        b.active = false;
+        b.sprite.visible = false;
+      }
+    }
+
+    // Update AoE Ground Indicator Tiles
+    let aoeIdx = 0;
+    for (let i = activeAoeBatches.length - 1; i >= 0; i--) {
+      const batch = activeAoeBatches[i];
+      batch.age += dt;
+      if (batch.age >= batch.duration) {
+        activeAoeBatches.splice(i, 1);
+        continue;
+      }
+      const p = batch.age / batch.duration;
+      const fade = p < 0.25 ? (p / 0.25) : (1 - (p - 0.25) / 0.75);
+      _tmpColor.setRGB(batch.r * fade, batch.g * fade, batch.b * fade);
+      for (let t = 0; t < batch.tiles.length && aoeIdx < MAX_AOE_TILES; t++) {
+        const [tx, tz] = batch.tiles[t];
+        _dummyObj.position.set(tx, 0.072, tz);
+        _dummyObj.scale.set(1, 1, 1);
+        _dummyObj.updateMatrix();
+        aoeInstMesh.setMatrixAt(aoeIdx, _dummyObj.matrix);
+        aoeInstMesh.setColorAt(aoeIdx, _tmpColor);
+        aoeIdx++;
+      }
+    }
+    aoeInstMesh.count = aoeIdx;
+    if (aoeIdx > 0) {
+      aoeInstMesh.instanceMatrix.needsUpdate = true;
+      if (aoeInstMesh.instanceColor) aoeInstMesh.instanceColor.needsUpdate = true;
+    }
+
+    // Update Pooled Spell Pillars
+    let pilIdx = 0;
+    for (let i = activePillarBatches.length - 1; i >= 0; i--) {
+      const batch = activePillarBatches[i];
+      batch.age += dt;
+      if (batch.age >= batch.duration) {
+        activePillarBatches.splice(i, 1);
+        continue;
+      }
+      const p = batch.age / batch.duration;
+      const fade = 1 - p;
+      const sy = batch.height * (0.45 + Math.sin(p * Math.PI) * 0.85);
+      const sxz = 1.0 - p * 0.35;
+      _tmpColor.setRGB(batch.r * fade, batch.g * fade, batch.b * fade);
+      for (let t = 0; t < batch.tiles.length && pilIdx < MAX_PILLARS; t++) {
+        const [tx, tz] = batch.tiles[t];
+        _dummyObj.position.set(tx, sy * 0.45, tz);
+        _dummyObj.scale.set(sxz, sy, sxz);
+        _dummyObj.updateMatrix();
+        pillarInstMesh.setMatrixAt(pilIdx, _dummyObj.matrix);
+        pillarInstMesh.setColorAt(pilIdx, _tmpColor);
+        pilIdx++;
+      }
+    }
+    pillarInstMesh.count = pilIdx;
+    if (pilIdx > 0) {
+      pillarInstMesh.instanceMatrix.needsUpdate = true;
+      if (pillarInstMesh.instanceColor) pillarInstMesh.instanceColor.needsUpdate = true;
+    }
   }
 
+  // ==================== SPELLS & COMBAT ====================
   function getArea3x3(cx, cy) {
     const res = [];
     for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        res.push([cx + dx, cy + dy]);
-      }
+      for (let dy = -1; dy <= 1; dy++) res.push([cx + dx, cy + dy]);
     }
     return res;
   }
@@ -1125,16 +1776,13 @@
     const res = [];
     for (let dx = -r; dx <= r; dx++) {
       for (let dy = -r; dy <= r; dy++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) <= r) {
-          res.push([cx + dx, cy + dy]);
-        }
+        if (Math.max(Math.abs(dx), Math.abs(dy)) <= r) res.push([cx + dx, cy + dy]);
       }
     }
     return res;
   }
 
   function getConeAhead(px, py, fx, fy) {
-    // Normalize cardinal/diagonal facing
     const dx = Math.sign(fx);
     const dy = Math.sign(fy);
     const dirX = (dx === 0 && dy === 0) ? 0 : dx;
@@ -1159,7 +1807,6 @@
         if (dist <= maxRange) return { x: tgt.x, y: tgt.y };
       }
     }
-    // Find nearest alive creature within range
     let best = null;
     let bestDist = Infinity;
     for (const c of creatures) {
@@ -1174,7 +1821,6 @@
       state.targetCreatureId = best.id;
       return { x: best.x, y: best.y };
     }
-    // Otherwise 3 SQM ahead
     const tx = Math.max(0, Math.min(mapW - 1, state.gridX + Math.sign(state.facingX) * 3));
     const ty = Math.max(0, Math.min(mapH - 1, state.gridY + (state.facingX === 0 && state.facingY === 0 ? 3 : Math.sign(state.facingY) * 3)));
     return { x: tx, y: ty };
@@ -1196,7 +1842,8 @@
           c.alive = false;
           c.respawnTimer = 6.5;
           c.mesh.visible = false;
-          spawnRingBurst(c.x, c.y, 0xffffff, 1.4, 0.38);
+          spawnRingBurst(c.x, c.y, 0xffffff, 1.4, 0.36);
+          emitPooledParticles(c.x, 0.5, c.y, 18, 0xfbbf24, 2.2, 2.4, 5.0, 0.55);
           if (state.targetCreatureId === c.id) state.targetCreatureId = null;
         }
       }
@@ -1219,73 +1866,102 @@
 
     if (spell.type === 'exori') {
       const area = getArea3x3(px, py);
+      spawnAoeGroundIndicator(area, 0xe2e8f0, 0.48);
       spawnRingBurst(px, py, 0xe2e8f0, 2.2, 0.42);
-      spawnRingBurst(px, py, 0xef4444, 1.8, 0.36);
+      spawnRingBurst(px, py, 0xef4444, 1.8, 0.34);
+      emitPooledParticles(px, 0.45, py, 24, 0xef4444, 3.2, 1.2, 2.5, 0.42);
       applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#f87171');
     } else if (spell.type === 'exori_gran') {
       const area = getArea3x3(px, py);
-      spawnRingBurst(px, py, 0xfbbf24, 2.6, 0.5);
-      spawnAreaPillars(area, 0xd1d5db, 1.35, 0.46);
+      spawnAoeGroundIndicator(area, 0xfbbf24, 0.58);
+      spawnRingBurst(px, py, 0xfbbf24, 2.6, 0.48);
+      spawnAreaPillars(area, 0xd1d5db, 1.35, 0.45);
+      spawnAdditiveFlash(px, 0.6, py, 0xfbbf24, 2.2, 0.35);
+      emitPooledParticles(px, 0.4, py, 32, 0xfbbf24, 3.6, 2.8, 5.5, 0.52);
       applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#fbbf24');
     } else if (spell.type === 'exura_ico') {
       const healAmt = Math.min(state.maxHp - state.hp, spell.heal);
       state.hp = Math.min(state.maxHp, state.hp + spell.heal);
       spawnRingBurst(px, py, 0x22c55e, 1.5, 0.45);
+      spawnAdditiveFlash(px, 0.7, py, 0x4ade80, 1.6, 0.4);
+      emitPooledParticles(px, 0.25, py, 16, 0x4ade80, 0.8, 2.6, -0.5, 0.55);
       spawnFloatingText(px, 1.35, py, `+${healAmt > 0 ? healAmt : spell.heal}`, '#4ade80');
     } else if (spell.type === 'diamond_arrow') {
       const tgt = findSpellTargetTile(voc.range);
+      const area = getArea3x3(tgt.x, tgt.y);
+      spawnAoeGroundIndicator(area, 0x38bdf8, 0.58);
       spawnProjectile(px, py, tgt.x, tgt.y, 0x38bdf8, () => {
-        const area = getArea3x3(tgt.x, tgt.y);
-        spawnRingBurst(tgt.x, tgt.y, 0x38bdf8, 2.3, 0.42);
-        spawnAreaPillars(area, 0x7dd3fc, 0.9, 0.36);
+        spawnRingBurst(tgt.x, tgt.y, 0x38bdf8, 2.3, 0.40);
+        spawnAreaPillars(area, 0x7dd3fc, 0.9, 0.35);
+        spawnAdditiveFlash(tgt.x, 0.55, tgt.y, 0x38bdf8, 2.0, 0.32);
+        emitPooledParticles(tgt.x, 0.45, tgt.y, 26, 0x7dd3fc, 3.2, 2.2, 4.0, 0.45);
         applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#38bdf8');
       });
     } else if (spell.type === 'mas_san') {
       const area = getAreaRadius(px, py, 2);
-      spawnRingBurst(px, py, 0xfde047, 3.8, 0.55);
-      spawnAreaPillars(area, 0xfacc15, 1.15, 0.48);
+      spawnAoeGroundIndicator(area, 0xfde047, 0.62);
+      spawnRingBurst(px, py, 0xfde047, 3.8, 0.52);
+      spawnAreaPillars(area, 0xfacc15, 1.15, 0.46);
+      spawnAdditiveFlash(px, 0.8, py, 0xfef08a, 2.6, 0.4);
+      emitPooledParticles(px, 0.4, py, 34, 0xfde047, 4.0, 2.6, 3.5, 0.55);
       applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#fde047');
     } else if (spell.type === 'gran_san') {
       const healAmt = Math.min(state.maxHp - state.hp, spell.heal);
       state.hp = Math.min(state.maxHp, state.hp + spell.heal);
       spawnRingBurst(px, py, 0xfef08a, 1.8, 0.5);
-      spawnAreaPillars([[px, py]], 0xfde047, 1.8, 0.5);
+      spawnAreaPillars([[px, py]], 0xfde047, 1.8, 0.48);
+      spawnAdditiveFlash(px, 0.9, py, 0xfef08a, 2.0, 0.42);
+      emitPooledParticles(px, 0.25, py, 20, 0xfde047, 1.0, 3.0, -0.4, 0.6);
       spawnFloatingText(px, 1.35, py, `+${healAmt > 0 ? healAmt : spell.heal}`, '#fde047');
     } else if (spell.type === 'gfb') {
       const tgt = findSpellTargetTile(voc.range);
+      const area = getArea3x3(tgt.x, tgt.y);
+      spawnAoeGroundIndicator(area, 0xff5722, 0.62);
       spawnProjectile(px, py, tgt.x, tgt.y, 0xff5722, () => {
-        const area = getArea3x3(tgt.x, tgt.y);
-        spawnRingBurst(tgt.x, tgt.y, 0xff6b00, 2.5, 0.48);
-        spawnAreaPillars(area, 0xff4500, 1.25, 0.44);
+        spawnRingBurst(tgt.x, tgt.y, 0xff6b00, 2.5, 0.46);
+        spawnAreaPillars(area, 0xff4500, 1.25, 0.42);
+        spawnAdditiveFlash(tgt.x, 0.65, tgt.y, 0xff6b00, 2.4, 0.36);
+        emitPooledParticles(tgt.x, 0.4, tgt.y, 32, 0xff5722, 3.4, 3.0, 4.5, 0.52);
         applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#fb923c');
       });
     } else if (spell.type === 'vis_hur') {
       const cone = getConeAhead(px, py, state.facingX, state.facingY);
-      spawnAreaPillars(cone, 0x8b5cf6, 1.1, 0.45);
-      spawnAreaPillars(cone, 0x38bdf8, 0.85, 0.38);
+      spawnAoeGroundIndicator(cone, 0x8b5cf6, 0.55);
+      spawnAreaPillars(cone, 0x8b5cf6, 1.15, 0.44);
+      emitPooledParticles(px, 0.6, py, 28, 0xa855f7, 4.2, 1.4, 1.5, 0.45);
       applyDamageToTiles(cone, spell.minDmg, spell.maxDmg, '#c084fc');
     } else if (spell.type === 'mas_flam') {
       const area = getAreaRadius(px, py, 3);
-      spawnRingBurst(px, py, 0xff3b00, 5.2, 0.65);
-      spawnAreaPillars(area, 0xff5500, 1.7, 0.58);
+      spawnAoeGroundIndicator(area, 0xff4500, 0.72);
+      spawnRingBurst(px, py, 0xff3b00, 5.2, 0.62);
+      spawnAreaPillars(area, 0xff5500, 1.65, 0.56);
+      spawnAdditiveFlash(px, 0.9, py, 0xff5500, 3.2, 0.45);
+      emitPooledParticles(px, 0.4, py, 48, 0xff6b00, 4.8, 3.6, 4.2, 0.65);
       applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#ff5722');
     } else if (spell.type === 'avalanche') {
       const tgt = findSpellTargetTile(voc.range);
+      const area = getArea3x3(tgt.x, tgt.y);
+      spawnAoeGroundIndicator(area, 0x60a5fa, 0.62);
       spawnProjectile(px, py, tgt.x, tgt.y, 0x60a5fa, () => {
-        const area = getArea3x3(tgt.x, tgt.y);
-        spawnRingBurst(tgt.x, tgt.y, 0x93c5fd, 2.5, 0.48);
-        spawnAreaPillars(area, 0x38bdf8, 1.2, 0.44);
+        spawnRingBurst(tgt.x, tgt.y, 0x93c5fd, 2.5, 0.46);
+        spawnAreaPillars(area, 0x38bdf8, 1.2, 0.42);
+        spawnAdditiveFlash(tgt.x, 0.65, tgt.y, 0x7dd3fc, 2.2, 0.36);
+        emitPooledParticles(tgt.x, 0.8, tgt.y, 30, 0xbae6fd, 3.0, 1.5, 6.5, 0.52);
         applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#7dd3fc');
       });
     } else if (spell.type === 'tera_hur') {
       const cone = getConeAhead(px, py, state.facingX, state.facingY);
-      spawnAreaPillars(cone, 0x22c55e, 1.15, 0.46);
-      spawnAreaPillars(cone, 0x854d0e, 0.75, 0.42);
+      spawnAoeGroundIndicator(cone, 0x22c55e, 0.55);
+      spawnAreaPillars(cone, 0x22c55e, 1.15, 0.44);
+      emitPooledParticles(px, 0.4, py, 28, 0x4ade80, 3.8, 2.0, 4.5, 0.48);
       applyDamageToTiles(cone, spell.minDmg, spell.maxDmg, '#4ade80');
     } else if (spell.type === 'mas_frigo') {
       const area = getAreaRadius(px, py, 3);
-      spawnRingBurst(px, py, 0xbae6fd, 5.2, 0.65);
-      spawnAreaPillars(area, 0x38bdf8, 1.75, 0.58);
+      spawnAoeGroundIndicator(area, 0x7dd3fc, 0.72);
+      spawnRingBurst(px, py, 0xbae6fd, 5.2, 0.62);
+      spawnAreaPillars(area, 0x38bdf8, 1.7, 0.56);
+      spawnAdditiveFlash(px, 0.9, py, 0xbae6fd, 3.2, 0.45);
+      emitPooledParticles(px, 1.2, py, 48, 0xe0f2fe, 4.6, 2.2, 5.5, 0.65);
       applyDamageToTiles(area, spell.minDmg, spell.maxDmg, '#bae6fd');
     }
 
@@ -1307,7 +1983,6 @@
     pointerNdc.y = -(clientY / window.innerHeight) * 2 + 1;
     raycaster.setFromCamera(pointerNdc, camera);
 
-    // 1. Check creature click first
     const creatureHits = raycaster.intersectObjects(creaturesGroup.children, true);
     if (creatureHits.length > 0) {
       let obj = creatureHits[0].object;
@@ -1319,7 +1994,6 @@
           state.lastTileX = c.x;
           state.lastTileY = c.y;
           state.lastTileType = `Criatura: ${c.name}`;
-          // Face creature
           state.facingX = Math.sign(c.x - state.gridX);
           state.facingY = Math.sign(c.y - state.gridY);
           if (state.facingX !== 0 || state.facingY !== 0) {
@@ -1331,12 +2005,10 @@
       }
     }
 
-    // 2. Intersect ground plane y = 0
-    const hitPoint = new THREE.Vector3();
-    if (!raycaster.ray.intersectPlane(groundRaycastPlane, hitPoint)) return;
+    if (!raycaster.ray.intersectPlane(groundRaycastPlane, _hitPoint)) return;
 
-    const tx = Math.round(hitPoint.x);
-    const ty = Math.round(hitPoint.z);
+    const tx = Math.round(_hitPoint.x);
+    const ty = Math.round(_hitPoint.z);
     if (tx < 0 || ty < 0 || tx >= mapW || ty >= mapH) return;
 
     const tile = tileGrid[ty][tx];
@@ -1348,10 +2020,8 @@
       const path = findPath(state.gridX, state.gridY, tx, ty);
       if (path.length > 0) {
         movePath = path;
-        if (!isMoving) {
-          startNextStep();
-        }
-        destMarker.position.set(tx, 0.08, ty);
+        if (!isMoving) startNextStep();
+        destMarker.position.set(tx, 0.075, ty);
         destMarker.visible = true;
       }
     } else {
@@ -1410,12 +2080,9 @@
         pointerMoved = true;
       }
       if (pointerMoved) {
-        // Screen-space pan mapped cleanly onto isometric XZ ground plane
-        const scale = (frustumHalf * 2) / Math.max(1, window.innerHeight);
-        const right = new THREE.Vector3(1, 0, -1).normalize();
-        const forward = new THREE.Vector3(-1, 0, -1).normalize();
-        camTarget.addScaledVector(right, -dx * scale * 1.15);
-        camTarget.addScaledVector(forward, dy * scale * 1.65);
+        const scale = (getEffectiveHalfHeight() * 2) / Math.max(1, window.innerHeight);
+        camTarget.addScaledVector(_rightVec, -dx * scale * 1.15);
+        camTarget.addScaledVector(_forwardVec, dy * scale * 1.65);
         camTarget.x = Math.max(-4, Math.min(mapW + 4, camTarget.x));
         camTarget.z = Math.max(-4, Math.min(mapH + 4, camTarget.z));
         updateCameraTransform();
@@ -1440,9 +2107,7 @@
     if (activePointers.size < 2) lastPinchDist = null;
     if (activePointers.size === 0) {
       isPanning = false;
-      if (wasSingleTap) {
-        handleTap(e.clientX, e.clientY);
-      }
+      if (wasSingleTap) handleTap(e.clientX, e.clientY);
     }
   }
   domCanvas.addEventListener('pointerup', onPointerEnd);
@@ -1456,7 +2121,15 @@
   }, { passive: false });
 
   window.addEventListener('resize', () => {
+    const preset = GRAPHICS_PRESETS[state.graphicsPreset] || GRAPHICS_PRESETS.MEDIUM;
+    const dpr = Math.min(window.devicePixelRatio || 1, preset.maxDpr);
+    renderer.setPixelRatio(dpr);
     renderer.setSize(window.innerWidth, window.innerHeight);
+    if (composer) {
+      composer.setPixelRatio(dpr);
+      composer.setSize(window.innerWidth, window.innerHeight);
+      updateFxaaResolution();
+    }
     updateCameraTransform();
   });
 
@@ -1479,7 +2152,8 @@
         mapWidth: mapW,
         mapHeight: mapH,
         gridVisible: state.gridVisible,
-        targetName: tgt ? tgt.name : ''
+        targetName: tgt ? tgt.name : '',
+        graphicsPreset: state.graphicsPreset
       }));
     }
   }
@@ -1495,6 +2169,10 @@
     buildCharacterModel(code);
     spawnRingBurst(state.gridX, state.gridY, 0xfbbf24, 1.4, 0.36);
     notifyAndroid();
+  };
+
+  window.setGraphicsPreset = function (presetCode) {
+    applyGraphicsPreset(presetCode);
   };
 
   window.toggleGrid = function () {
@@ -1516,7 +2194,6 @@
 
   function parseImageTo3D(img) {
     const canvas = document.createElement('canvas');
-    // Guard huge gallery images down to max 96x96 so InstancedMesh stays 60 FPS
     const maxDim = 96;
     let w = img.naturalWidth || img.width || 48;
     let h = img.naturalHeight || img.height || 48;
@@ -1583,13 +2260,15 @@
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
 
-    // 1. Player movement along A* path
+    // 1. Player movement + tight-fit shadow tracking
     if (isMoving) {
-      moveProgress += dt * 4.6; // ~4.6 SQM/sec
+      moveProgress += dt * 4.6;
       if (moveProgress >= 1) {
         state.gridX = moveTo.x;
         state.gridY = moveTo.y;
         playerRoot.position.set(state.gridX, 0, state.gridY);
+        playerGroundDecal.position.set(state.gridX, 0.062, state.gridY);
+        updateTightShadowCamera(state.gridX, state.gridY);
         notifyAndroid();
         startNextStep();
       } else {
@@ -1597,42 +2276,34 @@
         const iz = moveFrom.y + (moveTo.y - moveFrom.y) * moveProgress;
         const hop = Math.abs(Math.sin(moveProgress * Math.PI)) * 0.08;
         playerRoot.position.set(ix, hop, iz);
+        playerGroundDecal.position.set(ix, 0.062, iz);
+        updateTightShadowCamera(ix, iz);
       }
-      // Gently follow player when moving
       camTarget.x += (playerRoot.position.x - camTarget.x) * Math.min(1, dt * 4.5);
       camTarget.z += (playerRoot.position.z - camTarget.z) * Math.min(1, dt * 4.5);
       updateCameraTransform();
     } else {
-      // Idle gentle breathing
       playerRoot.position.y = Math.sin(now * 0.0035) * 0.025;
     }
 
     // 2. Creature bobbing
-    for (const c of creatures) {
+    for (let i = 0; i < creatures.length; i++) {
+      const c = creatures[i];
       if (!c.alive) continue;
       c.mesh.position.y = 0.05 + Math.sin(now * 0.003 + c.bobPhase) * 0.035;
       c.mesh.rotation.y = Math.sin(now * 0.0012 + c.bobPhase) * 0.4;
     }
 
-    // 3. Water shimmer & special tile glow pulse
+    // 3. Water shimmer & special crystal glow pulse
     if (waterMeshRef) {
-      waterMeshRef.position.y = Math.sin(now * 0.0025) * 0.018;
+      waterMeshRef.position.y = Math.sin(now * 0.0025) * 0.016;
     }
     if (specialMeshRef && specialMeshRef.material) {
-      specialMeshRef.material.emissiveIntensity = 0.42 + Math.sin(now * 0.004) * 0.22;
+      specialMeshRef.material.emissiveIntensity = 1.15 + Math.sin(now * 0.004) * 0.25;
     }
 
-    // 4. Active Spell VFX
-    for (let i = activeVfx.length - 1; i >= 0; i--) {
-      const v = activeVfx[i];
-      v.age += dt;
-      const p = Math.min(1, v.age / v.duration);
-      if (v.onUpdate) v.onUpdate(p);
-      if (v.age >= v.duration) {
-        effectsGroup.remove(v.mesh);
-        activeVfx.splice(i, 1);
-      }
-    }
+    // 4. Pooled VFX update
+    updatePooledVfx(dt);
 
     // 5. Passive Mana & HP regeneration
     regenTimer += dt;
@@ -1650,12 +2321,28 @@
       if (changed) notifyAndroid();
     }
 
-    updateCreatureHUDs(dt);
-    renderer.render(scene, camera);
+    updateCreatureHUDs(dt, now);
+
+    // 6. Render with active graphics preset (Selective Bloom + ACES + FXAA vs direct)
+    const preset = GRAPHICS_PRESETS[state.graphicsPreset] || GRAPHICS_PRESETS.MEDIUM;
+    if (preset.postProcess && composer) {
+      try {
+        renderer.toneMapping = THREE.NoToneMapping;
+        composer.render();
+      } catch (err) {
+        composer = null;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.render(scene, camera);
+      }
+    } else {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.render(scene, camera);
+    }
   }
 
   // Boot!
   buildCharacterModel('EK');
+  applyGraphicsPreset('MEDIUM');
   window.loadDefaultMinimap();
   if (window.AndroidBridge && typeof window.AndroidBridge.onReady === 'function') {
     window.AndroidBridge.onReady();
