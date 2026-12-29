@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">TibiaMap 3D</string>
+    <string name="cd_load_minimap">Carregar PNG do minimapa</string>
+    <string name="cd_toggle_grid">Alternar grade de SQMs</string>
+    <string name="cd_reset_camera">Resetar câmera</string>
+    <string name="cd_zoom_in">Aumentar zoom</string>
+    <string name="cd_zoom_out">Diminuir zoom</string>
+    <string name="cd_default_map">Usar mapa padrão</string>
+    <string name="action_load_png">Carregar PNG</string>
+    <string name="action_default_map">Mapa Padrão</string>
+    <string name="action_grid">Grade</string>
+    <string name="action_reset_cam">Câmera</string>
+    <string name="label_hp">HP</string>
+    <string name="label_mp">MP</string>
+    <string name="label_sqm_info">SQM</string>
+</resources>

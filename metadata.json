@@ -1,0 +1,6 @@
+{
+  "name": "TibiaMap 3D",
+  "description": "Offline 3D isometric WebGL viewer for Tibia-style PNG minimaps with 4 playable vocations, A* pathfinding, and spell combat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
